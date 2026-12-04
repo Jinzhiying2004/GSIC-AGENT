@@ -56,6 +56,7 @@ public class TestPairing {
             deviceRevoke();
             deviceMaxTen();
             rotateClearsDevices();
+            rotateInvalidatesPendingCode();
             qrAndPromptNoMasterToken();
         } finally {
             PairingManager.clearClockForTest();
@@ -197,6 +198,18 @@ public class TestPairing {
         new TokenManager(ctx).rotate();
         check(!pm.isValidDeviceToken(tok), "主 Token 轮换后全部设备凭据失效");
         check(pm.listDevices().isEmpty(), "主 Token 轮换后设备列表为空");
+    }
+
+    static void rotateInvalidatesPendingCode() {
+        setNow(base());
+        FakeContext ctx = new FakeContext();
+        String code = PairingManager.generateCode();
+        check(PairingManager.getCodeRemainingMs() > 0, "轮换前：配对码待用有效");
+        new TokenManager(ctx).rotate();
+        check(!PairingManager.validateCode(code),
+                "主 Token 轮换后待用配对码失效（Issue #3 跟进）");
+        check(PairingManager.getCodeRemainingMs() < 0,
+                "主 Token 轮换后无待用配对码");
     }
 
     static void qrAndPromptNoMasterToken() throws Exception {

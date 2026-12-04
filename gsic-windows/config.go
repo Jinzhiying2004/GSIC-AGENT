@@ -42,6 +42,11 @@ type Config struct {
 	// (Issue #2: default false — loopback only, remote access goes
 	// through the built-in Tailscale node, like Android GSIC).
 	AllowLAN bool `json:"allow_lan"`
+	// KeepAwakePulse enables the once-a-minute activity pulse while a
+	// task session is active (Issue #7: a headers-only HTTPS GET plus
+	// a synthetic input event; no screen capture, nothing uploaded).
+	// Default true; the settings tab can turn it off.
+	KeepAwakePulse bool `json:"keep_awake_pulse"`
 	// PairedDevices holds issued device credentials (Issue #3): each
 	// paired agent gets its own token, valid 30 days, revocable per
 	// device. Stored in config.json (0600) like the master token.
@@ -62,6 +67,7 @@ type configFile struct {
 	UpdateSource       string         `json:"update_source,omitempty"`
 	LastUpdateCheck    time.Time      `json:"last_update_check,omitempty"`
 	AllowLAN           *bool          `json:"allow_lan,omitempty"`
+	KeepAwakePulse     *bool          `json:"keep_awake_pulse,omitempty"`
 	TailscaleAuthKey   string         `json:"tailscale_auth_key,omitempty"`
 	PairedDevices      []PairedDevice `json:"paired_devices,omitempty"`
 }
@@ -79,7 +85,7 @@ func DefaultDataDir() string {
 
 // LoadConfig resolves port/token/data-dir from flags, env and file.
 func LoadConfig(flagPort int, flagToken, flagDataDir string) (*Config, error) {
-	cfg := &Config{Port: DefaultPort, AutoUpdate: true, AutoInstallUpdates: true, UpdateChannel: "stable"}
+	cfg := &Config{Port: DefaultPort, AutoUpdate: true, AutoInstallUpdates: true, UpdateChannel: "stable", KeepAwakePulse: true}
 
 	if flagDataDir != "" {
 		cfg.DataDir = flagDataDir
@@ -118,6 +124,9 @@ func LoadConfig(flagPort int, flagToken, flagDataDir string) (*Config, error) {
 		cfg.LastUpdateCheck = fileCfg.LastUpdateCheck
 		if fileCfg.AllowLAN != nil {
 			cfg.AllowLAN = *fileCfg.AllowLAN
+		}
+		if fileCfg.KeepAwakePulse != nil {
+			cfg.KeepAwakePulse = *fileCfg.KeepAwakePulse
 		}
 		cfg.TailscaleAuthKey = fileCfg.TailscaleAuthKey
 		cfg.PairedDevices = fileCfg.PairedDevices
@@ -164,6 +173,7 @@ func (c *Config) Save() error {
 	auto := c.AutoUpdate
 	autoInstall := c.AutoInstallUpdates
 	allowLAN := c.AllowLAN
+	keepAwakePulse := c.KeepAwakePulse
 	data, err := json.MarshalIndent(configFile{
 		Port:               c.Port,
 		Token:              c.Token,
@@ -173,6 +183,7 @@ func (c *Config) Save() error {
 		UpdateSource:       c.UpdateSource,
 		LastUpdateCheck:    c.LastUpdateCheck,
 		AllowLAN:           &allowLAN,
+		KeepAwakePulse:     &keepAwakePulse,
 		TailscaleAuthKey:   c.TailscaleAuthKey,
 		PairedDevices:      c.PairedDevices,
 	}, "", "  ")
@@ -193,6 +204,9 @@ func RegenerateToken(cfg *Config) (string, error) {
 	}
 	cfg.Token = tok
 	cfg.ClearPairedDevices()
+	// Issue #3 (2026-11-29 follow-up): rotation must also void any
+	// pending pairing code handed out under the old token.
+	InvalidatePairingCode()
 	if err := cfg.Save(); err != nil {
 		return "", err
 	}

@@ -3,12 +3,49 @@
 set -e
 cd "$(dirname "$0")"
 
-export JAVA_HOME=/home/hatch/build-tools/jdk17
+export JAVA_HOME=${JAVA_HOME:-${JDK_HOME:-/home/hatch/build-tools/jdk17}}
 export PATH=$JAVA_HOME/bin:$PATH
-SDK=/home/hatch/android-sdk
+# Issue #8：SDK 路径可由环境变量覆盖（CI 用 ANDROID_SDK_ROOT），本地默认沿用原路径
+SDK=${ANDROID_SDK_ROOT:-${ANDROID_SDK:-/home/hatch/android-sdk}}
 BT=$SDK/build-tools/34.0.0
 PLAT=$SDK/platforms/android-34/android.jar
 OUT=out
+
+# Issue #9：版本一致性校验（v4.42 发布包与源码版本不一致的教训）。
+# AndroidManifest.xml、AppInfo.VERSION、已提交的 version.json 三处
+# 必须一致，否则停止打包——发版前在本地就拦住，不许带着不一致
+# 的版本出包。version.json 由本脚本在打包成功后按 Manifest 重写，
+# 故只校验“已提交的 version.json”（若存在）与 Manifest 是否一致。
+python3 - <<'EOF'
+import json, re, subprocess, sys
+m = open('AndroidManifest.xml').read()
+vn = re.search(r'versionName="([\d.]+)"', m).group(1)
+vc = re.search(r'versionCode="(\d+)"', m).group(1)
+appinfo = open('src/com/gsic/app/AppInfo.java').read()
+av = re.search(r'VERSION = "([\d.]+)"', appinfo).group(1)
+errs = []
+if av != vn:
+    errs.append('AppInfo.VERSION=%s 与 Manifest versionName=%s 不一致' % (av, vn))
+try:
+    vj = json.load(open('version.json'))
+    if str(vj.get('version')) != vn or int(vj.get('versionCode', -1)) != int(vc):
+        errs.append('version.json=%s/%s 与 Manifest %s/%s 不一致'
+                    % (vj.get('version'), vj.get('versionCode'), vn, vc))
+except FileNotFoundError:
+    pass
+if errs:
+    print('错误：版本不一致，停止打包（Issue #9）', file=sys.stderr)
+    for e in errs:
+        print('  - ' + e, file=sys.stderr)
+    sys.exit(1)
+print('版本一致：%s/%s（Manifest/AppInfo/version.json）' % (vn, vc))
+try:
+    rev = subprocess.check_output(['git', 'rev-parse', '--short', 'HEAD'],
+                                  text=True).strip()
+    print('源码提交：' + rev)
+except Exception:
+    pass
+EOF
 
 # 启动器图标以 base64 内嵌在 tools/launcher_icons.b64.json（文本推送管线无法传输二进制 PNG）；
 # 构建前若 PNG 缺失则自动还原，不影响正常构建。

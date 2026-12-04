@@ -72,6 +72,12 @@ public class TaskRunLogger {
         sb.append("    └ 结果：").append(r).append("\n");
     }
 
+    /** 原样记一行：远控 /task 的执行日志已由调用方收集，直接落盘，不截断。 */
+    public synchronized void line(String l) {
+        if (l == null || l.isEmpty()) return;
+        sb.append("  ").append(l.replace("\n", "\n  ")).append("\n");
+    }
+
     /** 监管者干预（含理由） */
     public synchronized void supervisor(String msg) {
         sb.append("  🔍 监管：").append(msg.replace("\n", "\n    ")).append("\n");

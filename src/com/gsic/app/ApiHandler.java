@@ -238,6 +238,15 @@ public class ApiHandler implements AgentHttpServer.Handler {
                         }
                     }
                 } catch (Exception ignored) {}
+                // 2026-12-04 用户运行记录 30 天收集：远控 steps 任务此前只进
+                // 内存日志，从不落盘（手机上 task_logs 目录不存在），下轮收集
+                // 无据可查。此处创建 TaskRunLogger，跑完把已收集的执行日志
+                // 落盘；保留策略（默认 30 天、上限 200 个）由它内部清理执行。
+                // 记日志失败不得影响任务本身，全程 try/catch。
+                TaskRunLogger runLogger = null;
+                try {
+                    runLogger = new TaskRunLogger(ctx, "远控 steps 任务");
+                } catch (Exception ignored) {}
                 boolean ok = r.run(body);
                 currentStepsRunner = null;
                 rt.ok = ok;
@@ -272,6 +281,12 @@ public class ApiHandler implements AgentHttpServer.Handler {
                         }
                     }
                 } catch (Exception ignored) {}
+                if (runLogger != null) {
+                    try {
+                        for (String m : logs) runLogger.line(m);
+                        runLogger.finish(ok, ok ? "远控 steps 任务完成" : "远控 steps 任务未完成");
+                    } catch (Exception ignored) {}
+                }
                 return new JSONObject().put("ok", ok).put("log", new JSONArray(logs)).toString();
             }
             case "/task/status": {
@@ -434,6 +449,96 @@ public class ApiHandler implements AgentHttpServer.Handler {
                 }
                 return new JSONObject().put("ok", true)
                         .put("prompt", AgentPrompt.fillPrompt(ctx)).toString();
+            }
+            case "/messages": {
+                // v4.34：GSIC 通讯——Muse 拉取用户在 App 内输入的待处理消息。
+                // GET，返回后清空 pending 队列。鉴权已在 handle() 入口统一做。
+                // v4.42：通讯开关关了就返回空，不拉消息。
+                if (!"GET".equalsIgnoreCase(method)) {
+                    return new JSONObject().put("ok", false).put("error", "GET required").toString();
+                }
+                ChatMessageStore store = new ChatMessageStore(ctx);
+                if (!store.isEnabled()) {
+                    return new JSONObject().put("ok", true)
+                            .put("messages", new JSONArray())
+                            .put("count", 0)
+                            .put("enabled", false).toString();
+                }
+                List<JSONObject> pending = store.takePendingUserMessages();
+                JSONArray arr = new JSONArray();
+                for (JSONObject m : pending) arr.put(m);
+                return new JSONObject().put("ok", true)
+                        .put("messages", arr)
+                        .put("count", arr.length())
+                        .put("enabled", true).toString();
+            }
+            case "/message/reply": {
+                // v4.34：GSIC 通讯——Muse 把回复写回 App 内显示。
+                // POST {"text": "..."}。鉴权已在 handle() 入口统一做。
+                if (!"POST".equalsIgnoreCase(method)) {
+                    return new JSONObject().put("ok", false).put("error", "POST required").toString();
+                }
+                String text = "";
+                try {
+                    JSONObject bj = new JSONObject(body);
+                    text = bj.optString("text", "");
+                } catch (Exception ignored) {}
+                if (text.isEmpty()) {
+                    return new JSONObject().put("ok", false).put("error", "empty text").toString();
+                }
+                new ChatMessageStore(ctx).addAssistantMessage(text);
+                // 通知 MainActivity 刷新聊天页（若在前台）
+                try {
+                    android.content.Intent it = new android.content.Intent("com.gsic.app.CHAT_REPLY");
+                    ctx.sendBroadcast(it);
+                } catch (Exception ignored) {}
+                return new JSONObject().put("ok", true).toString();
+            }
+            case "/messages/history": {
+                // v4.34：GSIC 通讯——取最近聊天历史（不清空）。
+                // GET ?count=N（默认 50）。鉴权已在 handle() 入口统一做。
+                if (!"GET".equalsIgnoreCase(method)) {
+                    return new JSONObject().put("ok", false).put("error", "GET required").toString();
+                }
+                int count = 50;
+                try {
+                    count = Integer.parseInt(query.get("count"));
+                } catch (Exception ignored) {}
+                if (count <= 0) count = 50;
+                if (count > 200) count = 200;
+                ChatMessageStore store = new ChatMessageStore(ctx);
+                List<JSONObject> history = store.getRecentHistory(count);
+                JSONArray arr = new JSONArray();
+                for (JSONObject m : history) arr.put(m);
+                return new JSONObject().put("ok", true)
+                        .put("messages", arr)
+                        .put("count", arr.length())
+                        .put("pending", store.pendingCount()).toString();
+            }
+            case "/chat/file": {
+                // v4.41：通讯传文件——Muse 下载用户在通讯页上传的文件。
+                // GET ?name=文件名，从 files/chat/ 取。鉴权已在 handle() 入口统一做。
+                // 注意：此接口返回二进制文件内容，不是 JSON，由 handle() 的上层特殊处理。
+                // 这里返回一个标记，实际文件读取在 HttpService 层处理。
+                if (!"GET".equalsIgnoreCase(method)) {
+                    return new JSONObject().put("ok", false).put("error", "GET required").toString();
+                }
+                String name = query.get("name");
+                if (name == null || name.isEmpty()) {
+                    return new JSONObject().put("ok", false).put("error", "missing name").toString();
+                }
+                // 防目录穿越
+                if (name.contains("/") || name.contains("\\") || name.contains("..")) {
+                    return new JSONObject().put("ok", false).put("error", "invalid name").toString();
+                }
+                java.io.File f = new java.io.File(ctx.getFilesDir(), "chat/" + name);
+                if (!f.exists() || !f.isFile()) {
+                    return new JSONObject().put("ok", false).put("error", "not found").toString();
+                }
+                return new JSONObject().put("ok", true)
+                        .put("file", true)
+                        .put("name", name)
+                        .put("size", f.length()).toString();
             }
             default:
                 return new JSONObject().put("ok", false).put("error", "unknown path").toString();

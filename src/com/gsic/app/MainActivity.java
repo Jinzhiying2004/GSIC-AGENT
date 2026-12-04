@@ -20,6 +20,7 @@ import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
+import org.json.JSONObject;
 import android.widget.Toast;
 
 import java.util.ArrayList;
@@ -45,8 +46,38 @@ public class MainActivity extends Activity {
     private static final int REQ_IMPORT = 1001;
     private static final int REQ_FILE_IN = 1002;
 
-    private LinearLayout pageHome, pageRemote, pageTerm, pageMy;
-    private TabIconView tabHome, tabRemote, tabTerm, tabMy;
+    private LinearLayout pageHome, pageRemote, pageTerm, pageMy, pageChat;
+    private TabIconView tabHome, tabRemote, tabTerm, tabMy, tabChat;
+    // v4.34：GSIC 通讯——App 内输入命令，Muse 拉取执行后回复写回
+    private LinearLayout chatMsgBox;
+    private ScrollView chatScroll;
+    private EditText chatInput;
+    private ChatMessageStore chatStore;
+    private android.content.BroadcastReceiver chatReplyReceiver;
+    private final android.os.Handler chatRefreshHandler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    // v4.41：通讯页自动刷新——每 2 秒拉一次最新消息，不靠广播，
+    // 解决回复写回后 App 不自动显示的问题（用户 11-30 反馈）
+    // v4.41 修复：输入时跳过刷新——每 2 秒重建消息列表会吞字（用户 11-30 反馈）
+    private final Runnable chatAutoRefresh = new Runnable() {
+        @Override
+        public void run() {
+            try {
+                // 输入框有焦点时不刷新，避免重建 UI 吞掉正在输入的字
+                if (chatInput == null || !chatInput.hasFocus()) {
+                    refreshChatMessages();
+                }
+            } catch (Exception ignored) {}
+            chatRefreshHandler.postDelayed(this, 2000);
+        }
+    };
+    private void startChatAutoRefresh() {
+        chatRefreshHandler.removeCallbacks(chatAutoRefresh);
+        chatRefreshHandler.post(chatAutoRefresh);
+    }
+    private void stopChatAutoRefresh() {
+        chatRefreshHandler.removeCallbacks(chatAutoRefresh);
+    }
     // v2.64：tabBar 和 content 改字段，供焦点监听控制显隐
     private LinearLayout tabBarView;
     private LinearLayout contentView;
@@ -1456,6 +1487,52 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode,
                                     Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        // v4.41：通讯页选文件——复制到 files/chat/ 并发一条文件消息
+        if (requestCode == REQ_CHAT_FILE && resultCode == RESULT_OK
+                && data != null && data.getData() != null) {
+            final android.net.Uri uri = data.getData();
+            new Thread(() -> {
+                try {
+                    String disp = null;
+                    try {
+                        android.database.Cursor cur = getContentResolver().query(
+                                uri, null, null, null, null);
+                        if (cur != null) {
+                            int idx = cur.getColumnIndex(
+                                    android.provider.OpenableColumns.DISPLAY_NAME);
+                            if (cur.moveToFirst() && idx >= 0) disp = cur.getString(idx);
+                            cur.close();
+                        }
+                    } catch (Exception ignored) {}
+                    if (disp == null || disp.isEmpty()) disp = "file";
+                    java.io.File dir = new java.io.File(getFilesDir(), "chat");
+                    if (!dir.exists()) dir.mkdirs();
+                    java.io.File out = new java.io.File(dir, disp);
+                    java.io.InputStream is = getContentResolver().openInputStream(uri);
+                    java.io.FileOutputStream fos = new java.io.FileOutputStream(out);
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
+                    is.close();
+                    fos.close();
+                    final String fname = disp;
+                    final long fsize = out.length();
+                    runOnUiThread(() -> {
+                        if (chatStore != null) {
+                            chatStore.addUserMessage("[文件] " + fname + " (" + fsize + " 字节)");
+                            refreshChatMessages();
+                        }
+                    });
+                } catch (Exception e) {
+                    runOnUiThread(() -> {
+                        try {
+                            android.widget.Toast.makeText(this, "发文件失败：" + e.getMessage(), 0).show();
+                        } catch (Exception ignored) {}
+                    });
+                }
+            }, "chat-file").start();
+            return;
+        }
         if (requestCode == REQ_FILE_IN && resultCode == RESULT_OK
                 && data != null && data.getData() != null) {
             final android.net.Uri uri = data.getData();
@@ -4011,10 +4088,12 @@ public class MainActivity extends Activity {
         logBody2.setVisibility(View.GONE);
         paintLog2.run();
         // 填充更新日志
+        // v4.41 修复：LOG_DETAILS 比 LOG_VERSIONS 短时越界崩溃（v4.33 同类事故）
         for (int i = 0; i < AppInfo.LOG_VERSIONS.length; i++) {
             final int idx = i;
             final TextView detail = new TextView(this);
-            detail.setText(AppInfo.LOG_DETAILS[i]);
+            detail.setText(i < AppInfo.LOG_DETAILS.length
+                    ? AppInfo.LOG_DETAILS[i] : "");
             detail.setTextSize(13);
             detail.setTextColor(TEXT_DARK);
             detail.setLineSpacing(dp(3), 1f);
@@ -4038,6 +4117,227 @@ public class MainActivity extends Activity {
         }
 
         return swCard;
+    }
+
+    // ---------- v4.34：GSIC 通讯页 ----------
+    private LinearLayout buildChatPage() {
+        LinearLayout inner = new LinearLayout(this);
+        inner.setOrientation(LinearLayout.VERTICAL);
+        // v4.40：底部内边距动态调整——键盘弹起时 8dp（贴着键盘），
+        // 键盘收起时 80dp（避开底部 tab 栏）。用全局布局监听动态切换，
+        // 不再用固定 70dp（键盘弹起后还留 70dp 空隙）。
+        inner.setPadding(0, dp(8), 0, dp(80));
+        // 键盘可见性监听：动态调整底部内边距
+        inner.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
+            try {
+                android.graphics.Rect r = new android.graphics.Rect();
+                inner.getWindowVisibleDisplayFrame(r);
+                int screenHeight = inner.getRootView().getHeight();
+                int keypadHeight = screenHeight - r.bottom;
+                // 键盘弹起（高度 > 150dp）时用 8dp，收起时用 80dp
+                int bottomPad = keypadHeight > dp(150) ? dp(8) : dp(80);
+                if (inner.getPaddingBottom() != bottomPad) {
+                    inner.setPadding(0, dp(8), 0, bottomPad);
+                }
+            } catch (Exception ignored) {}
+        });
+
+        // 提示卡 + 通讯开关（v4.42：用户只在需要时打开）
+        LinearLayout hintCard = card();
+        hintCard.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout hintRow = new LinearLayout(this);
+        hintRow.setOrientation(LinearLayout.HORIZONTAL);
+        hintRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView hint = new TextView(this);
+        hint.setText("在下方输入命令，Muse 会收到并执行，回复显示在这里。");
+        hint.setTextSize(13);
+        hint.setTextColor(TEXT_GRAY);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        hintRow.addView(hint, hintLp);
+        android.widget.Switch chatSwitch = new android.widget.Switch(this);
+        chatSwitch.setText("通讯");
+        chatSwitch.setTextSize(13);
+        chatSwitch.setTextColor(DyColor.onSurface(this));
+        if (chatStore != null) {
+            chatSwitch.setChecked(chatStore.isEnabled());
+        }
+        chatSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (chatStore != null) {
+                chatStore.setEnabled(isChecked);
+                if (!isChecked) {
+                    stopChatAutoRefresh();
+                } else if (pageChat != null && pageChat.getVisibility() == View.VISIBLE) {
+                    startChatAutoRefresh();
+                }
+            }
+        });
+        hintRow.addView(chatSwitch);
+        hintCard.addView(hintRow);
+        inner.addView(hintCard);
+
+        // 消息列表
+        chatScroll = new ScrollView(this);
+        chatMsgBox = new LinearLayout(this);
+        chatMsgBox.setOrientation(LinearLayout.VERTICAL);
+        chatMsgBox.setPadding(dp(4), dp(4), dp(4), dp(4));
+        chatScroll.addView(chatMsgBox, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        scrollLp.setMargins(0, dp(8), 0, dp(8));
+        inner.addView(chatScroll, scrollLp);
+
+        // 输入行（v4.35：圆角胶囊样式，跟 App 整体风格一致）
+        LinearLayout inputRow = new LinearLayout(this);
+        inputRow.setOrientation(LinearLayout.HORIZONTAL);
+        inputRow.setGravity(Gravity.CENTER_VERTICAL);
+        chatInput = new EditText(this);
+        chatInput.setHint("输入命令…");
+        chatInput.setTextSize(15);
+        // v4.36：深色模式适配——文字、提示、背景全部跟随 DyColor
+        chatInput.setTextColor(DyColor.onSurface(this));
+        chatInput.setHintTextColor(DyColor.onSurfaceVariant(this));
+        // 圆角背景：表面变体色 + 圆角 24dp，深浅模式都可读
+        android.graphics.drawable.GradientDrawable inputBg =
+                new android.graphics.drawable.GradientDrawable();
+        inputBg.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+        inputBg.setCornerRadius(dp(24));
+        inputBg.setColor(DyColor.surfaceVariant(this));
+        chatInput.setBackground(inputBg);
+        chatInput.setPadding(dp(16), dp(12), dp(16), dp(12));
+        LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        inputLp.setMargins(0, 0, dp(8), 0);
+        inputRow.addView(chatInput, inputLp);
+        // v4.41：附件按钮——选照片或其他文件发给 Muse
+        Button attachBtn = new Button(this);
+        attachBtn.setText("+");
+        attachBtn.setTextColor(DyColor.onSurface(this));
+        attachBtn.setTextSize(18);
+        android.graphics.drawable.GradientDrawable attachBg =
+                new android.graphics.drawable.GradientDrawable();
+        attachBg.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+        attachBg.setCornerRadius(dp(24));
+        attachBg.setColor(DyColor.surfaceVariant(this));
+        attachBtn.setBackground(attachBg);
+        attachBtn.setPadding(dp(14), dp(8), dp(14), dp(8));
+        attachBtn.setStateListAnimator(null);
+        attachBtn.setOnClickListener(v -> pickChatFile());
+        LinearLayout.LayoutParams attachLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        attachLp.setMargins(0, 0, dp(8), 0);
+        inputRow.addView(attachBtn, attachLp);
+        Button sendBtn = new Button(this);
+        sendBtn.setText("发送");
+        sendBtn.setTextColor(android.graphics.Color.WHITE);
+        sendBtn.setTextSize(14);
+        // 圆角按钮：主色底 + 圆角 24dp
+        android.graphics.drawable.GradientDrawable btnBg =
+                new android.graphics.drawable.GradientDrawable();
+        btnBg.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+        btnBg.setCornerRadius(dp(24));
+        btnBg.setColor(ACCENT);
+        sendBtn.setBackground(btnBg);
+        sendBtn.setPadding(dp(20), dp(12), dp(20), dp(12));
+        // 去掉 Button 默认的阴影和边框
+        sendBtn.setStateListAnimator(null);
+        sendBtn.setOnClickListener(v -> sendChatMessage());
+        inputRow.addView(sendBtn);
+        inner.addView(inputRow);
+
+        // 回车发送
+        chatInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEND
+                    || (event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER
+                            && event.getAction() == android.view.KeyEvent.ACTION_DOWN)) {
+                sendChatMessage();
+                return true;
+            }
+            return false;
+        });
+        chatInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
+
+        refreshChatMessages();
+        return inner;
+    }
+
+    // v4.41：文件选择——打开系统文件选择器，选照片或其他文件
+    private static final int REQ_CHAT_FILE = 4101;
+    private void pickChatFile() {
+        try {
+            android.content.Intent it = new android.content.Intent(
+                    android.content.Intent.ACTION_GET_CONTENT);
+            it.setType("*/*");
+            it.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+            startActivityForResult(
+                    android.content.Intent.createChooser(it, "选择文件发给 Muse"),
+                    REQ_CHAT_FILE);
+        } catch (Exception e) {
+            try {
+                android.widget.Toast.makeText(this, "打不开文件选择器", 0).show();
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private void sendChatMessage() {
+        if (chatInput == null || chatStore == null) return;
+        String text = chatInput.getText().toString().trim();
+        if (text.isEmpty()) return;
+        chatStore.addUserMessage(text);
+        chatInput.setText("");
+        refreshChatMessages();
+        // 隐藏键盘
+        try {
+            android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) imm.hideSoftInputFromWindow(chatInput.getWindowToken(), 0);
+        } catch (Exception ignored) {}
+    }
+
+    private void refreshChatMessages() {
+        if (chatMsgBox == null || chatStore == null) return;
+        try {
+            chatMsgBox.removeAllViews();
+            java.util.List<JSONObject> history = chatStore.getRecentHistory(50);
+            boolean isDark = DyColor.isDark(this);
+            for (JSONObject msg : history) {
+                String role = msg.optString("role", "");
+                String text = msg.optString("text", "");
+                TextView tv = new TextView(this);
+                tv.setTextSize(14);
+                tv.setPadding(dp(12), dp(8), dp(12), dp(8));
+                tv.setTextIsSelectable(true);
+                // v4.36：深色模式适配——文字与气泡颜色跟随 DyColor，夜间可读
+                if ("user".equals(role)) {
+                    tv.setText("我：" + text);
+                    tv.setTextColor(DyColor.primary(this));
+                } else {
+                    tv.setText("Muse：" + text);
+                    tv.setTextColor(DyColor.onSurface(this));
+                }
+                // 气泡背景：用户用主色容器，Muse 用表面变体，深浅模式都可读
+                android.graphics.drawable.GradientDrawable bg =
+                        new android.graphics.drawable.GradientDrawable();
+                bg.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+                bg.setCornerRadius(dp(12));
+                bg.setColor("user".equals(role)
+                        ? DyColor.primaryContainer(this)
+                        : DyColor.surfaceVariant(this));
+                tv.setBackground(bg);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+                lp.setMargins(0, dp(4), 0, dp(4));
+                chatMsgBox.addView(tv, lp);
+            }
+            // 滚到底部
+            if (chatScroll != null) {
+                chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
+            }
+        } catch (Exception ignored) {}
     }
 
     private LinearLayout buildMyPage() {
@@ -4679,12 +4979,22 @@ public class MainActivity extends Activity {
         getSharedPreferences("ui", MODE_PRIVATE).edit().putInt("tab", idx).apply();
         pageHome.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
         pageRemote.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
-        pageTerm.setVisibility(idx == 2 ? View.VISIBLE : View.GONE);
-        pageMy.setVisibility(idx == 3 ? View.VISIBLE : View.GONE);
+        pageChat.setVisibility(idx == 2 ? View.VISIBLE : View.GONE);
+        pageTerm.setVisibility(idx == 3 ? View.VISIBLE : View.GONE);
+        pageMy.setVisibility(idx == 4 ? View.VISIBLE : View.GONE);
         tabHome.setActive(idx == 0);
         tabRemote.setActive(idx == 1);
-        tabTerm.setActive(idx == 2);
-        tabMy.setActive(idx == 3);
+        tabChat.setActive(idx == 2);
+        tabTerm.setActive(idx == 3);
+        tabMy.setActive(idx == 4);
+        // v4.34：切到通讯页时刷新聊天记录
+        // v4.41：切到通讯页时启动 2 秒自动刷新，离开时停止
+        if (idx == 2) {
+            refreshChatMessages();
+            startChatAutoRefresh();
+        } else {
+            stopChatAutoRefresh();
+        }
         // v4.04：切到主页时按方向切换主页布局——横屏显示
         // 虚拟屏+工具代码、藏菜单详情，离开主页停表省资源
         try {
@@ -4703,7 +5013,7 @@ public class MainActivity extends Activity {
     private TabIconView makeTab(int kind, int idx) {
         TabIconView b = new TabIconView(this, kind);
         // 无障碍：读屏时报文字名
-        String[] names = {"主页", "远控", "终端", "我的"};
+        String[] names = {"主页", "远控", "通讯", "终端", "我的"};
         if (idx >= 0 && idx < names.length) b.setContentDescription(names[idx]);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 0, dp(46), 1f);
@@ -4946,13 +5256,17 @@ public class MainActivity extends Activity {
         content.addView(appbar, appbarLp);
 
         captureStore = new CaptureStore(this);
+        chatStore = new ChatMessageStore(this);
         pageHome = buildHomePage();
         pageRemote = buildRemotePage();
+        pageChat = buildChatPage();
         pageTerm = buildTermPage();
         pageMy = buildMyPage();
         content.addView(pageHome, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         content.addView(pageRemote, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        content.addView(pageChat, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         content.addView(pageTerm, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -4979,10 +5293,12 @@ public class MainActivity extends Activity {
         tabBar.setElevation(dp(8));
         tabHome = makeTab(TabIconView.HOME, 0);
         tabRemote = makeTab(TabIconView.REMOTE, 1);
-        tabTerm = makeTab(TabIconView.TERM, 2);
-        tabMy = makeTab(TabIconView.MY, 3);
+        tabChat = makeTab(TabIconView.AGENT, 2);
+        tabTerm = makeTab(TabIconView.TERM, 3);
+        tabMy = makeTab(TabIconView.MY, 4);
         tabBar.addView(tabHome);
         tabBar.addView(tabRemote);
+        tabBar.addView(tabChat);
         tabBar.addView(tabTerm);
         tabBar.addView(tabMy);
         android.widget.FrameLayout.LayoutParams tabLp =
@@ -5009,12 +5325,11 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {
         }
         int lastTab = getSharedPreferences("ui", MODE_PRIVATE).getInt("tab", 0);
-        // v4.23：智能体 tab 已删，旧保存值重映射（2 智能体→主页，
-        // 3 终端→2，4 我的→3），越界归零。
-        if (lastTab == 2) lastTab = 0;
-        else if (lastTab == 3) lastTab = 2;
-        else if (lastTab == 4) lastTab = 3;
-        if (lastTab < 0 || lastTab > 3) lastTab = 0;
+        // v4.34：通讯 tab 加回（2 通讯），旧 4 栏保存值重映射
+        //（2 终端→3，3 我的→4），越界归零。
+        if (lastTab == 2) lastTab = 3;
+        else if (lastTab == 3) lastTab = 4;
+        if (lastTab < 0 || lastTab > 4) lastTab = 0;
         showPage(lastTab);
         // v3.95 横屏：首次进入即按当前方向重排（横屏进分栏，竖屏不变）
         try { applyOrientationLayout(); } catch (Exception ignored) {}
@@ -5028,7 +5343,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     tabTerm.setVisibility(View.GONE);
                     int cur = getSharedPreferences("ui", MODE_PRIVATE).getInt("tab", 0);
-                    if (cur == 2) showPage(0);
+                    if (cur == 3) showPage(0);
                 });
             }
         }).start();
@@ -5088,6 +5403,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        // v4.34：注销通讯回复广播
+        try {
+            if (chatReplyReceiver != null) unregisterReceiver(chatReplyReceiver);
+            chatReplyReceiver = null;
+        } catch (Exception ignored) {}
+        // v4.41：离开前台停止通讯自动刷新
+        try { stopChatAutoRefresh(); } catch (Exception ignored) {}
         // v3.88：离开前台即注销 tsnet 通知，绝不后台拉起浏览器。
         activityResumed = false;
         TsnetNode.removeListener(tsnetListener);
@@ -5127,6 +5449,28 @@ public class MainActivity extends Activity {
 
     protected void onResume() {
         super.onResume();
+        // v4.34：注册通讯回复广播，Muse 回复到达时刷新聊天页
+        try {
+            if (chatReplyReceiver == null) {
+                chatReplyReceiver = new android.content.BroadcastReceiver() {
+                    @Override
+                    public void onReceive(android.content.Context context,
+                                          android.content.Intent intent) {
+                        refreshChatMessages();
+                    }
+                };
+                registerReceiver(chatReplyReceiver,
+                        new android.content.IntentFilter("com.gsic.app.CHAT_REPLY"));
+            }
+            // 回前台时刷新一次（可能错过广播）
+            refreshChatMessages();
+            // v4.41：回前台时如果在通讯页，重启自动刷新
+            try {
+                if (pageChat != null && pageChat.getVisibility() == View.VISIBLE) {
+                    startChatAutoRefresh();
+                }
+            } catch (Exception ignored) {}
+        } catch (Exception ignored) {}
         // v3.98：回前台时重申横屏全屏（切后台、拉通知栏回来后系统
         // 可能把状态栏恢复显示，这里按当前方向重新隐藏/显示一次）
         try { applyFullscreen(); } catch (Exception ignored) {}

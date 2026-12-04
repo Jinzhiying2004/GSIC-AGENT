@@ -50,9 +50,17 @@ func SetClipboardText(text string) error { return errNotWindows }
 
 // Keep-awake is Windows-only (keepawake.go is windows-tagged); on
 // Linux the task activity hooks are no-ops and the state reads false.
+// The pulse target is duplicated here so /status compiles on Linux.
+var keepAwakePulseURL = "https://www.microsoft.com/"
+
 func NoteTaskActivity() {}
 func NoteTaskDone()     {}
 
 func KeepAwakeActive() bool { return false }
 
-func KeepAwakePulse() (count int64, last time.Time) { return 0, time.Time{} }
+func SetKeepAwakePulseEnabled(on bool) {}
+func KeepAwakePulseEnabled() bool      { return false }
+
+func KeepAwakePulseStats() (attempts, ok, fail int64, last time.Time, lastErr string) {
+	return 0, 0, 0, time.Time{}, ""
+}

@@ -163,6 +163,17 @@ func invalidatePairingCodeLocked() {
 	pairCodeFails = 0
 }
 
+// InvalidatePairingCode voids any pending pairing code. Called when
+// the master token is rotated (Issue #3, 2026-11-29 follow-up): a code
+// handed out under the old token must not mint a credential under the
+// new one. RegenerateToken is the only master-token change path on
+// Windows (there is no token auto-expiry here, unlike Android).
+func InvalidatePairingCode() {
+	pairCodeMu.Lock()
+	defer pairCodeMu.Unlock()
+	invalidatePairingCodeLocked()
+}
+
 // qrConnectText builds the QR payload: address + one-time pairing code.
 // It never contains any credential: the agent exchanges the code for a
 // device credential via POST /pair first.
@@ -276,6 +287,11 @@ func (c *Config) IsValidDeviceToken(tok string) bool {
 }
 
 // RevokePairedDevice deletes one device credential by id.
+// Issue #3 (2026-11-29 follow-up): a config save failure used to be
+// swallowed and the call still returned true, so the GUI reported
+// success while the credential came back after a restart. Now the
+// entry is restored in memory and the call returns false, so the
+// caller reports the failure instead of a false success.
 func (c *Config) RevokePairedDevice(id string) bool {
 	if id == "" {
 		return false
@@ -284,8 +300,13 @@ func (c *Config) RevokePairedDevice(id string) bool {
 	defer pairedMu.Unlock()
 	for i, d := range c.PairedDevices {
 		if d.ID == id {
+			old := append([]PairedDevice(nil), c.PairedDevices...)
 			c.PairedDevices = append(c.PairedDevices[:i], c.PairedDevices[i+1:]...)
-			_ = c.Save()
+			if err := c.Save(); err != nil {
+				c.PairedDevices = old
+				Logf("WARN: revoke device %s: config save failed (%v), credential kept", id, err)
+				return false
+			}
 			return true
 		}
 	}

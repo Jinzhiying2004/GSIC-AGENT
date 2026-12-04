@@ -1,5 +1,6 @@
 package test;
 
+import com.gsic.app.PairingManager;
 import com.gsic.app.TokenManager;
 
 /** Token 默认有效期 3 年测试（JVM + stub，不用真机）。 */
@@ -25,6 +26,7 @@ public class TestTokenDefault {
         explicitNeverStays();
         newTokenWrites3Years();
         expiredTokenRotates();
+        expiredTokenClearsDevices();
         System.out.println("TestTokenDefault: " + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
     }
@@ -82,5 +84,25 @@ public class TestTokenDefault {
                 .apply();
         String t2 = tm.getToken();
         check(!t1.equals(t2), "1096 天前的 Token 按 3 年默认轮换");
+    }
+
+    /** 主 Token 自动过期重建时，旧 Token 下的设备凭据与待用配对码同时失效。 */
+    static void expiredTokenClearsDevices() {
+        FakeContext ctx = new FakeContext();
+        TokenManager tm = new TokenManager(ctx);
+        tm.getToken();
+        PairingManager pm = new PairingManager(ctx);
+        String devTok = pm.issueDeviceToken("ToClear").optString("token", "");
+        check(pm.isValidDeviceToken(devTok), "过期前：设备凭据有效");
+        String code = PairingManager.generateCode();
+        check(PairingManager.getCodeRemainingMs() > 0, "过期前：配对码待用有效");
+        ctx.prefFile("agent").edit()
+                .putLong("token_time", System.currentTimeMillis() - 1096 * DAY)
+                .remove("token_expiry_days")
+                .apply();
+        tm.getToken(); // 触发自动过期重建
+        check(!pm.isValidDeviceToken(devTok), "自动过期后设备凭据失效（Issue #3 跟进）");
+        check(pm.listDevices().isEmpty(), "自动过期后设备列表为空");
+        check(!PairingManager.validateCode(code), "自动过期后待用配对码失效");
     }
 }

@@ -53,6 +53,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "config error: %v\n", err)
 		os.Exit(1)
 	}
+	SetKeepAwakePulseEnabled(cfg.KeepAwakePulse)
 
 	if *flagGenToken {
 		tok, err := RegenerateToken(cfg)

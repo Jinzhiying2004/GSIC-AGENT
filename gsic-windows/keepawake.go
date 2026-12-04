@@ -27,20 +27,25 @@ import (
 // SendInput mouse pokes (v4.43/v4.44/v4.45) all failed, the VM still
 // slept 10 minutes after wake.
 //
-// So the watchdog no longer relies on input pokes. While a task
-// session is active it fires a real activity pulse every minute:
-//   - a screen capture (GDI + CPU work, same as a screenshot request),
-//   - a lightweight HTTPS GET (outbound network I/O),
-//   - plus the old input poke and execution-state lock as secondary
-//     signals (they still help Windows-level idle).
-// The pulse is best-effort: any step may fail (screen capture is
-// flaky on this VM) and the rest still runs.
+// While a task session is active the watchdog fires a real activity
+// pulse every minute: a lightweight HTTPS GET (outbound network I/O),
+// plus the old input poke and execution-state lock as secondary
+// signals (they still help Windows-level idle). The pulse is
+// best-effort: any step may fail and the rest still runs.
 //
-// A task session is active while a task/shell is actually executing
-// OR within 10 minutes after the last task/shell call, so long
-// background work triggered by a short task (e.g. an IDE downloading)
-// stays covered as long as Muse keeps issuing calls, and the VM
-// sleeps ~10 minutes after Muse stops.
+// Issue #7: the pulse used to capture the full screen as well. That
+// step is gone — no screen content is captured, nothing is uploaded,
+// and the only network step is a headers-only GET to the target below.
+// The behavior, target and on/off control are visible in the GUI
+// (status tab + settings tab), in /status, and in the README. Attempts
+// and successes are counted separately, so a failed pulse never looks
+// like successful activity.
+//
+// Honest status (2026-11-28): the pulse alone did NOT hold the VM
+// awake in a 15-minute no-probe test (7 pulses fired, the VM still
+// slept ~10 minutes after wake). The only method proven that day is a
+// foreground desktop session. The pulse stays as a best-effort signal,
+// not a guarantee.
 
 // Execution-state flags (kernel32 SetThreadExecutionState).
 const (
@@ -54,19 +59,28 @@ const keepAwakePulseInterval = 60 * time.Second
 
 // Network endpoint for the pulse's outbound activity. microsoft.com is
 // reachable from the cloud desktop (verified 2026-11-28); the request
-// only fetches headers, it never downloads the page.
-const keepAwakePulseURL = "https://www.microsoft.com/"
+// only fetches headers, it never downloads the page. A var (not const)
+// so tests can point it at a local server.
+var keepAwakePulseURL = "https://www.microsoft.com/"
 
 var (
 	keepAwakeMu   sync.Mutex
 	keepAwakeOn   bool
 	keepAwakeLast time.Time
+	// keepAwakePulseEnabled controls the activity pulse (default true;
+	// config keep_awake_pulse / settings tab can turn it off). The
+	// execution-state lock while tasks run is unaffected.
+	keepAwakePulseEnabled = true
 	// tasksRunning counts /task and /shell handlers currently executing.
 	tasksRunning int32
-	// pulseCount and pulseLast record activity pulses (for /status).
-	pulseCount int64
-	pulseLast  time.Time
-	pulseMu    sync.Mutex
+	// Pulse counters (for /status and the GUI). Attempts and outcomes
+	// are separate: a failed pulse must not look like activity.
+	pulseMu       sync.Mutex
+	pulseAttempts int64
+	pulseNetOK    int64
+	pulseNetFail  int64
+	pulseLast     time.Time
+	pulseLastErr  string
 )
 
 var pulseHTTPClient = &http.Client{
@@ -108,29 +122,32 @@ func newMouseInputRel(flags uint32, dx, dy int32) winInput {
 }
 
 // activityPulse generates real VM activity so the cloud platform's idle
-// timer resets: a screen capture (GDI + CPU) and a lightweight HTTPS
-// GET (outbound network). Best-effort: failures are logged, never fatal.
+// timer resets: a lightweight HTTPS GET (outbound network, headers
+// only) plus a synthetic input event. Best-effort: failures are
+// counted and logged, never fatal. No screen content is captured and
+// nothing is uploaded (Issue #7).
 func activityPulse() {
-	// Screen capture at the lowest JPEG quality, bytes discarded. This
-	// is the same work as answering a /screenshot request, which is
-	// proven to keep the VM awake when polled.
-	if _, _, _, err := CaptureScreen(1); err != nil {
-		Logf("keep-awake pulse: screen capture failed (%v)", err)
-	}
+	pulseMu.Lock()
+	pulseAttempts++
+	pulseMu.Unlock()
+
 	// Outbound network I/O: fetch headers only, never the body.
 	resp, err := pulseHTTPClient.Get(keepAwakePulseURL)
+	pulseMu.Lock()
 	if err != nil {
+		pulseNetFail++
+		pulseLastErr = err.Error()
 		Logf("keep-awake pulse: network GET failed (%v)", err)
 	} else {
 		resp.Body.Close()
+		pulseNetOK++
+		pulseLastErr = ""
 	}
-	// Secondary signal: synthetic input + execution state.
-	pokeInput()
-
-	pulseMu.Lock()
-	pulseCount++
 	pulseLast = time.Now()
 	pulseMu.Unlock()
+
+	// Secondary signal: synthetic input + execution state.
+	pokeInput()
 }
 
 // NoteTaskActivity records that GSIC just started work (a /task or
@@ -150,31 +167,65 @@ func NoteTaskActivity() {
 	keepAwakeMu.Unlock()
 }
 
-// NoteTaskDone records that a /task or /shell call finished.
+// NoteTaskDone records that a /task or /shell call finished. When the
+// last active task finishes, the 10-minute idle hold restarts from
+// this moment (Issue #5 follow-up): without the reset, a task that ran
+// longer than 10 minutes would let the watchdog release the hold on
+// its next tick instead of holding a full 10 minutes after completion.
 func NoteTaskDone() {
-	atomic.AddInt32(&tasksRunning, -1)
+	if atomic.AddInt32(&tasksRunning, -1) <= 0 {
+		atomic.StoreInt32(&tasksRunning, 0)
+		keepAwakeMu.Lock()
+		keepAwakeLast = time.Now()
+		keepAwakeMu.Unlock()
+	}
+}
+
+// SetKeepAwakePulseEnabled turns the activity pulse on or off at
+// runtime (settings tab / config). The execution-state lock while
+// tasks run is unaffected.
+func SetKeepAwakePulseEnabled(on bool) {
+	keepAwakeMu.Lock()
+	keepAwakePulseEnabled = on
+	keepAwakeMu.Unlock()
+}
+
+// KeepAwakePulseEnabled reports whether the activity pulse is on.
+func KeepAwakePulseEnabled() bool {
+	keepAwakeMu.Lock()
+	defer keepAwakeMu.Unlock()
+	return keepAwakePulseEnabled
+}
+
+// keepAwakeShouldRelease reports whether the wake lock may be
+// released at time now: no task running and idle for 10 minutes.
+// Split out of the watchdog so tests can drive it directly.
+func keepAwakeShouldRelease(now time.Time) bool {
+	keepAwakeMu.Lock()
+	defer keepAwakeMu.Unlock()
+	return atomic.LoadInt32(&tasksRunning) <= 0 &&
+		now.Sub(keepAwakeLast) >= keepAwakeIdleTimeout
 }
 
 func keepAwakeWatchdog() {
 	t := time.NewTicker(keepAwakePulseInterval)
 	defer t.Stop()
 	for range t.C {
-		keepAwakeMu.Lock()
-		running := atomic.LoadInt32(&tasksRunning) > 0
-		idle := time.Since(keepAwakeLast)
-		if !running && idle >= keepAwakeIdleTimeout {
+		if keepAwakeShouldRelease(time.Now()) {
 			// No task running and idle for 10 min: allow sleep again.
+			keepAwakeMu.Lock()
 			keepAwakeOn = false
-			keepAwakeRelease()
 			keepAwakeMu.Unlock()
-			Logf("keep-awake: idle %v, lock released", idle.Round(time.Second))
+			keepAwakeRelease()
+			Logf("keep-awake: idle %v, lock released", keepAwakeIdleTimeout)
 			return
 		}
-		keepAwakeMu.Unlock()
 		// Still in an active work session: fire the activity pulse so
 		// the platform idle timer resets, and keep the execution
 		// state held.
-		activityPulse()
+		if KeepAwakePulseEnabled() {
+			activityPulse()
+		}
 	}
 }
 
@@ -185,10 +236,11 @@ func KeepAwakeActive() bool {
 	return keepAwakeOn
 }
 
-// KeepAwakePulse returns how many activity pulses have fired and when
-// the last one fired (zero time if none yet).
-func KeepAwakePulse() (count int64, last time.Time) {
+// KeepAwakePulseStats returns the activity-pulse counters: attempts,
+// network successes, network failures, time of the last attempt, and
+// the last network error ("" when the last attempt succeeded).
+func KeepAwakePulseStats() (attempts, ok, fail int64, last time.Time, lastErr string) {
 	pulseMu.Lock()
 	defer pulseMu.Unlock()
-	return pulseCount, pulseLast
+	return pulseAttempts, pulseNetOK, pulseNetFail, pulseLast, pulseLastErr
 }

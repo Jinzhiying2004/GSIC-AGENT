@@ -101,9 +101,12 @@ def main():
         for fn in fns:
             if fn.endswith(".java"):
                 srcs.append(os.path.join(dp, fn))
+    # v4.35：javac 须带 ZXing jar（v4.33 起 AgentPrompt 用它生成二维码；只带 android.jar 会报 11 个 cannot find symbol）
+    zx = os.path.join(ROOT, "libs", "core-3.5.3.jar")
+    cp = PLAT + (os.pathsep + zx if os.path.exists(zx) else "")
     r = subprocess.run(
         ["javac", "-encoding", "UTF-8", "-source", "8", "-target", "8",
-         "-nowarn", "-classpath", PLAT, "-d", new_classes] + srcs,
+         "-nowarn", "-classpath", cp, "-d", new_classes] + srcs,
         capture_output=True, text=True)
     if r.returncode != 0:
         print("javac 失败：\n" + r.stderr[-3000:])

@@ -38,9 +38,12 @@ public class UpdateManager {
     }
 
     /**
-     * 内置默认更新源（地基·自更新写死）：GitHub 仓库根目录的 version.json，
-     * apkUrl 指向对应 Release 附件。用户在设置里填了源则以用户的为准。
+     * 内置更新源（地基·自更新写死）：
+     * v4.38 起优先走 Muse 环境内置下载器（tailnet 直连，不走 GitHub），
+     * Muse 环境挂了再回落 GitHub。用户在设置里填了源则以用户的为准。
      */
+    public static final String MUSE_SOURCE =
+            "http://100.102.184.45:8080/version.json";
     public static final String DEFAULT_SOURCE =
             "https://raw.githubusercontent.com/Jinzhiying2004/GSIC-AGENT/main/version.json";
 
@@ -74,19 +77,131 @@ public class UpdateManager {
             return;
         }
         new Thread(() -> {
+            // v4.38：内置下载器——优先走 Muse 环境（tailnet 直连），
+            // 用户未自定义源时先试 Muse 源，失败再试 GitHub 主源，
+            // GitHub 主源失败再回落 GitHub API
+            String body = null;
+            int respCode = -1;
+            String errMsg = null;
             HttpURLConnection c = null;
+            // 用户未自定义源时，先试 Muse 环境
+            boolean useMuse = src.equals(DEFAULT_SOURCE);
+            String tryUrl = useMuse ? MUSE_SOURCE : src.trim();
             try {
-                c = (HttpURLConnection) new URL(src.trim()).openConnection();
-                c.setConnectTimeout(15000);
-                c.setReadTimeout(20000);
+                c = (HttpURLConnection) new URL(tryUrl).openConnection();
+                c.setConnectTimeout(10000);
+                c.setReadTimeout(15000);
                 c.setRequestProperty("User-Agent", "gsic");
                 c.connect();
-                if (c.getResponseCode() != 200) {
-                    cb.onResult(false, null, 0, null, null,
-                            "更新源返回 " + c.getResponseCode(), null);
-                    return;
+                respCode = c.getResponseCode();
+                if (respCode == 200) {
+                    body = readAll(c.getInputStream());
+                } else {
+                    errMsg = "Muse 源返回 " + respCode;
                 }
-                String body = readAll(c.getInputStream());
+            } catch (Exception e) {
+                errMsg = "Muse 源失败：" + e.getMessage();
+            } finally {
+                if (c != null) c.disconnect();
+            }
+            // Muse 源失败，试 GitHub 主源
+            if (body == null && useMuse) {
+                try {
+                    c = (HttpURLConnection) new URL(src.trim()).openConnection();
+                    c.setConnectTimeout(15000);
+                    c.setReadTimeout(20000);
+                    c.setRequestProperty("User-Agent", "gsic");
+                    c.connect();
+                    respCode = c.getResponseCode();
+                    if (respCode == 200) {
+                        body = readAll(c.getInputStream());
+                    } else {
+                        errMsg = (errMsg == null ? "" : errMsg + "；") + "GitHub 源返回 " + respCode;
+                    }
+                } catch (Exception e) {
+                    errMsg = (errMsg == null ? "" : errMsg + "；") + "GitHub 源失败：" + e.getMessage();
+                } finally {
+                    if (c != null) c.disconnect();
+                }
+            }
+            // 主源失败，回落 GitHub API
+            if (body == null) {
+                try {
+                    String apiUrl = "https://api.github.com/repos/Jinzhiying2004/GSIC-AGENT/releases/latest";
+                    c = (HttpURLConnection) new URL(apiUrl).openConnection();
+                    c.setConnectTimeout(15000);
+                    c.setReadTimeout(20000);
+                    c.setRequestProperty("User-Agent", "gsic");
+                    c.setRequestProperty("Accept", "application/vnd.github.v3+json");
+                    c.connect();
+                    if (c.getResponseCode() == 200) {
+                        String apiBody = readAll(c.getInputStream());
+                        JSONObject rel = new JSONObject(apiBody);
+                        String tag = rel.optString("tag_name", "");
+                        if (tag.startsWith("v")) tag = tag.substring(1);
+                        // 从 tag 解析版本号，与本地比较
+                        String curVer = AppInfo.VERSION;
+                        if (compareVersion(tag, curVer) > 0) {
+                            // 找 APK 附件
+                            String apkUrl = null;
+                            org.json.JSONArray assets = rel.optJSONArray("assets");
+                            if (assets != null) {
+                                for (int i = 0; i < assets.length(); i++) {
+                                    JSONObject a = assets.optJSONObject(i);
+                                    if (a != null && a.optString("name", "").endsWith(".apk")) {
+                                        apkUrl = a.optString("browser_download_url", "");
+                                        break;
+                                    }
+                                }
+                            }
+                            if (apkUrl != null && !apkUrl.isEmpty()) {
+                                // API 不带 SHA-256，尝试从 version.json 取
+                                // （经 GitHub contents API，base64 解码）
+                                String sha = "";
+                                try {
+                                    String contentUrl = "https://api.github.com/repos/Jinzhiying2004/GSIC-AGENT/contents/version.json";
+                                    HttpURLConnection cc = (HttpURLConnection) new URL(contentUrl).openConnection();
+                                    cc.setConnectTimeout(10000);
+                                    cc.setReadTimeout(15000);
+                                    cc.setRequestProperty("User-Agent", "gsic");
+                                    cc.setRequestProperty("Accept", "application/vnd.github.v3+json");
+                                    cc.connect();
+                                    if (cc.getResponseCode() == 200) {
+                                        String cb2 = readAll(cc.getInputStream());
+                                        JSONObject cj = new JSONObject(cb2);
+                                        String b64 = cj.optString("content", "").replaceAll("\\s", "");
+                                        if (!b64.isEmpty()) {
+                                            byte[] decoded = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+                                            JSONObject vj = new JSONObject(new String(decoded, "UTF-8"));
+                                            sha = vj.optString("sha256", "");
+                                        }
+                                    }
+                                    cc.disconnect();
+                                } catch (Exception ignored) {}
+                                if (!isValidSha256(sha)) {
+                                    cb.onResult(false, tag, 0, null, null,
+                                            "GitHub API 回落：取不到有效 SHA-256，拒绝更新", null);
+                                    return;
+                                }
+                                cb.onResult(true, tag, 0, apkUrl, "", null, sha);
+                                return;
+                            }
+                        } else {
+                            cb.onResult(false, tag, 0, null, null, null, null);
+                            return;
+                        }
+                    }
+                    errMsg = (errMsg == null ? "" : errMsg + "；") + "GitHub API 也失败";
+                } catch (Exception e) {
+                    errMsg = (errMsg == null ? "" : errMsg + "；") + "GitHub API 失败：" + e.getMessage();
+                } finally {
+                    if (c != null) c.disconnect();
+                }
+                cb.onResult(false, null, 0, null, null, errMsg, null);
+                return;
+            }
+            // 主源成功，按原逻辑解析 version.json
+            try {
                 JSONObject j = new JSONObject(body);
                 int rc = j.optInt("versionCode", 0);
                 String rv = j.optString("version", "");
@@ -106,11 +221,26 @@ public class UpdateManager {
                 }
             } catch (Exception e) {
                 cb.onResult(false, null, 0, null, null,
-                        "检查失败：" + e.getMessage(), null);
-            } finally {
-                if (c != null) c.disconnect();
+                        "解析失败：" + e.getMessage(), null);
             }
         }).start();
+    }
+
+    /** 比较版本号：4.36 > 4.35 返回正数，相等返回 0，小于返回负数 */
+    private static int compareVersion(String a, String b) {
+        try {
+            String[] pa = a.split("\\.");
+            String[] pb = b.split("\\.");
+            int len = Math.max(pa.length, pb.length);
+            for (int i = 0; i < len; i++) {
+                int na = i < pa.length ? Integer.parseInt(pa[i]) : 0;
+                int nb = i < pb.length ? Integer.parseInt(pb[i]) : 0;
+                if (na != nb) return na - nb;
+            }
+            return 0;
+        } catch (Exception e) {
+            return a.compareTo(b);
+        }
     }
 
     /** 下载 APK 到私有目录 files/updates/update.apk，带进度；

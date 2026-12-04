@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -216,6 +217,59 @@ func TestRotateClearsDevices(t *testing.T) {
 	}
 	if len(cfg.ListPairedDevices()) != 0 {
 		t.Fatal("device list not empty after rotation")
+	}
+}
+
+// TestRotateInvalidatesPairingCode covers the 2026-11-29 #3 follow-up:
+// a pairing code handed out before rotation must not mint a device
+// credential under the new master token.
+func TestRotateInvalidatesPairingCode(t *testing.T) {
+	resetPairingCode()
+	cfg := newTestConfig(t)
+	code := GeneratePairingCode()
+	if PairingCodeRemaining() <= 0 {
+		t.Fatal("no pending pairing code before rotation")
+	}
+	if _, err := RegenerateToken(cfg); err != nil {
+		t.Fatalf("rotate failed: %v", err)
+	}
+	if ValidatePairingCode(code) {
+		t.Fatal("pairing code issued before rotation still validates")
+	}
+	if PairingCodeRemaining() > 0 {
+		t.Fatal("pairing code still pending after rotation")
+	}
+}
+
+// TestRevokeDeviceSaveFailure covers the 2026-11-29 #3 follow-up:
+// when the config cannot be saved, revoke must report failure and
+// the credential must stay valid (previously it returned true and
+// the credential silently came back after a restart).
+func TestRevokeDeviceSaveFailure(t *testing.T) {
+	resetPairingCode()
+	cfg := newTestConfig(t)
+	cred, err := cfg.IssueDeviceToken("agent-a")
+	if err != nil {
+		t.Fatalf("issue failed: %v", err)
+	}
+	// Point the config at a directory so every Save fails.
+	origPath := cfg.ConfigPath
+	cfg.ConfigPath = t.TempDir()
+	if cfg.RevokePairedDevice(cred.ID) {
+		t.Fatal("revoke returned true despite config save failure")
+	}
+	if !cfg.IsValidDeviceToken(cred.Token) {
+		t.Fatal("credential lost from memory even though the revoke was not saved")
+	}
+	// The on-disk config still holds the device: a restart must not
+	// resurrect a credential the user thought was revoked — here the
+	// revoke never landed, so the file must still contain it.
+	data, err := os.ReadFile(origPath)
+	if err != nil {
+		t.Fatalf("read saved config: %v", err)
+	}
+	if !strings.Contains(string(data), cred.ID) {
+		t.Fatal("saved config lost the device even though the revoke failed")
 	}
 }
 

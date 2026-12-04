@@ -38,6 +38,7 @@ type WalkMainWindow struct {
 	lblCards      *walk.Label
 	lblScreen     *walk.Label
 	lblMouse      *walk.Label
+	lblKeepAwake  *walk.Label
 	lblUpdate     *walk.Label
 	leLoginURL    *walk.LineEdit
 	btnLoginURL   *walk.PushButton
@@ -58,11 +59,12 @@ type WalkMainWindow struct {
 	qrCode        string
 
 	// Settings tab widgets.
-	nePort        *walk.NumberEdit
-	cbAutoUpdate  *walk.CheckBox
-	cbAutoInstall *walk.CheckBox
-	cbAutostart   *walk.CheckBox
-	leUpdateSrc   *walk.LineEdit
+	nePort           *walk.NumberEdit
+	cbAutoUpdate     *walk.CheckBox
+	cbAutoInstall    *walk.CheckBox
+	cbKeepAwakePulse *walk.CheckBox
+	cbAutostart      *walk.CheckBox
+	leUpdateSrc      *walk.LineEdit
 
 	// Log tab widget.
 	teLog *walk.TextEdit
@@ -120,6 +122,14 @@ func NewWalkMainWindow(cfg *Config, cards *CardStore, updater *Updater, gui *GUI
 									Label{AssignTo: &mw.lblScreen, Text: "-"},
 									Label{Text: "鼠标："},
 									Label{AssignTo: &mw.lblMouse, Text: "-"},
+								},
+							},
+							GroupBox{
+								Title:  "防休眠",
+								Layout: VBox{},
+								Children: []Widget{
+									Label{AssignTo: &mw.lblKeepAwake, Text: "-"},
+									Label{Text: "任务执行期间每分钟发一次活动脉冲：轻量 HTTPS 请求（仅取响应头，不上传任何数据、不截屏），目标 https://www.microsoft.com/；可在「设置」里关闭。实测脉冲未必能阻止云平台休眠（2026-11-28 15 分钟测试仍睡了），前台显示桌面会话才是已验证的防休眠办法。"},
 								},
 							},
 							GroupBox{
@@ -340,6 +350,18 @@ func NewWalkMainWindow(cfg *Config, cards *CardStore, updater *Updater, gui *GUI
 								},
 							},
 							GroupBox{
+								Title:  "防休眠",
+								Layout: VBox{},
+								Children: []Widget{
+									CheckBox{
+										AssignTo: &mw.cbKeepAwakePulse,
+										Text:     "任务执行期间发送活动脉冲（每分钟一次）",
+										Checked:  cfg.KeepAwakePulse,
+									},
+									Label{Text: "脉冲 = 轻量 HTTPS 请求（仅取响应头，目标 https://www.microsoft.com/）+ 模拟输入；不截屏、不上传任何数据。关闭后任务期间仍持有 Windows 防休眠锁，但不再发网络脉冲。"},
+								},
+							},
+							GroupBox{
 								Title:  "系统",
 								Layout: VBox{},
 								Children: []Widget{
@@ -475,6 +497,24 @@ func (mw *WalkMainWindow) refreshStatus() {
 	mw.lblScreen.SetText(fmt.Sprintf("%dx%d", sw, sh))
 	mx, my := GetMousePos()
 	mw.lblMouse.SetText(fmt.Sprintf("%d, %d", mx, my))
+
+	// Keep-awake state + activity-pulse counters (Issue #7: attempts
+	// and outcomes shown separately).
+	kaState := "空闲（10 分钟后可休眠）"
+	if KeepAwakeActive() {
+		kaState = "持有防休眠锁"
+	}
+	if KeepAwakePulseEnabled() {
+		attempts, ok, fail, lastPulse, _ := KeepAwakePulseStats()
+		kaState += fmt.Sprintf("；脉冲：开（%d 次，成功 %d，失败 %d", attempts, ok, fail)
+		if !lastPulse.IsZero() {
+			kaState += fmt.Sprintf("，上次 %s", lastPulse.Format("15:04:05"))
+		}
+		kaState += "）"
+	} else {
+		kaState += "；脉冲：关"
+	}
+	mw.lblKeepAwake.SetText(kaState)
 
 	if mw.tsnet != nil {
 		mw.lblTsnetState.SetText(mw.tsnet.State())
@@ -803,6 +843,8 @@ func (mw *WalkMainWindow) saveSettings() {
 	mw.cfg.Port = port
 	mw.cfg.AutoUpdate = mw.cbAutoUpdate.Checked()
 	mw.cfg.AutoInstallUpdates = mw.cbAutoInstall.Checked()
+	mw.cfg.KeepAwakePulse = mw.cbKeepAwakePulse.Checked()
+	SetKeepAwakePulseEnabled(mw.cfg.KeepAwakePulse)
 	mw.cfg.UpdateSource = mw.leUpdateSrc.Text()
 
 	if err := mw.cfg.Save(); err != nil {

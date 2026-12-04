@@ -99,6 +99,15 @@ public class PairingManager {
         return Math.max(0, codeCreatedMs + CODE_TTL_MS - now());
     }
 
+    /**
+     * Issue #3（2026-11-29 跟进）：主 Token 轮换/吊销/自动过期时，
+     * 待用的配对码必须同时作废——否则旧码仍能换出新设备凭据。
+     * 供 TokenManager.revoke()/getToken() 调用。
+     */
+    public static synchronized void invalidatePendingCode() {
+        invalidateCode();
+    }
+
     /** 校验配对码：成功即消费（一次有效）；失败计次，满 5 次作废 */
     public static synchronized boolean validateCode(String code) {
         if (code == null || currentCode == null) return false;

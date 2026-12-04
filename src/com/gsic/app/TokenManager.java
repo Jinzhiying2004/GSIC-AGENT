@@ -58,8 +58,13 @@ public class TokenManager {
         if (token != null && expiryDays > 0 && tokenTime > 0) {
             long ageMs = System.currentTimeMillis() - tokenTime;
             if (ageMs > (long) expiryDays * 24 * 3600 * 1000) {
+                // Issue #3（2026-11-29 跟进）：主 Token 自动过期重建时，
+                // 旧 Token 下签发的设备凭据与待用配对码必须同时失效，
+                // 否则旧凭据/旧码仍能继续用（此前只换了主 Token 本身）
                 token = null; // 过期，重新生成
                 memoryToken = null;
+                PairingManager.clearAllDevices(ctx);
+                PairingManager.invalidatePendingCode();
             }
         }
 
@@ -90,6 +95,9 @@ public class TokenManager {
         memoryToken = null;
         // Issue #3：主 Token 吊销，全部设备凭据同时失效
         PairingManager.clearAllDevices(ctx);
+        // Issue #3（2026-11-29 跟进）：吊销/轮换时待用配对码同时作废，
+        // 否则旧码仍能换出新设备凭据（rotate() 走 revoke()，一并覆盖）
+        PairingManager.invalidatePendingCode();
         sp.remove(KEY_TOKEN);
         sp.remove(KEY_TOKEN_TIME);
         sp.remove(KEY_TOKEN_DEVICE);

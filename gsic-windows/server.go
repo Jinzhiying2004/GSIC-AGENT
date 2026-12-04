@@ -168,11 +168,22 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"token_auth":     true,
 		"keep_awake":     KeepAwakeActive(),
 	}
-	// Activity-pulse state (how the keep-awake actually resets the
-	// cloud platform's idle timer).
-	if pc, pl := KeepAwakePulse(); pc > 0 {
-		resp["keep_awake_pulses"] = pc
-		resp["keep_awake_last_pulse"] = pl.Format(time.RFC3339)
+	// Activity-pulse state (how the keep-awake tries to reset the
+	// cloud platform's idle timer). Attempts and outcomes are
+	// reported separately: a failed pulse must not look like
+	// successful activity (Issue #7). The target URL is disclosed
+	// here, in the GUI and in the README.
+	attempts, pulseOK, pulseFail, lastPulse, lastPulseErr := KeepAwakePulseStats()
+	resp["keep_awake_pulse_enabled"] = KeepAwakePulseEnabled()
+	resp["keep_awake_pulse_url"] = keepAwakePulseURL
+	resp["keep_awake_pulses"] = attempts
+	resp["keep_awake_pulse_ok"] = pulseOK
+	resp["keep_awake_pulse_fail"] = pulseFail
+	if !lastPulse.IsZero() {
+		resp["keep_awake_last_pulse"] = lastPulse.Format(time.RFC3339)
+	}
+	if lastPulseErr != "" {
+		resp["keep_awake_last_pulse_error"] = lastPulseErr
 	}
 	// Built-in Tailscale status (no login URL: it's a bearer secret,
 	// it only goes to the log file/console, never to HTTP).
