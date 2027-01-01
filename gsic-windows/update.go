@@ -180,7 +180,7 @@ func (u *Updater) Check() UpdateStatus {
 	}
 
 	u.lastCheck = time.Now()
-	u.cfg.LastUpdateCheck = u.lastCheck
+	u.cfg.mutate(func() { u.cfg.LastUpdateCheck = u.lastCheck })
 	_ = u.cfg.Save() // best effort; a failed save must not block the check
 
 	available := info.VersionCode > VersionCode

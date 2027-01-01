@@ -751,7 +751,7 @@ func (mw *WalkMainWindow) applyAuthKey() {
 		walk.MsgBox(mw.MainWindow, "Tailscale 未启用", "内置 Tailscale 节点未启用，无法用 Key 加入。", walk.MsgBoxIconWarning)
 		return
 	}
-	mw.cfg.TailscaleAuthKey = key
+	mw.cfg.mutate(func() { mw.cfg.TailscaleAuthKey = key })
 	if err := mw.cfg.Save(); err != nil {
 		walk.MsgBox(mw.MainWindow, "保存失败", fmt.Sprintf("无法保存配置：%v", err), walk.MsgBoxIconError)
 		return
@@ -840,12 +840,16 @@ func (mw *WalkMainWindow) saveSettings() {
 		walk.MsgBox(mw.MainWindow, "端口无效", "端口必须在 1-65535 之间。", walk.MsgBoxIconWarning)
 		return
 	}
-	mw.cfg.Port = port
-	mw.cfg.AutoUpdate = mw.cbAutoUpdate.Checked()
-	mw.cfg.AutoInstallUpdates = mw.cbAutoInstall.Checked()
-	mw.cfg.KeepAwakePulse = mw.cbKeepAwakePulse.Checked()
-	SetKeepAwakePulseEnabled(mw.cfg.KeepAwakePulse)
-	mw.cfg.UpdateSource = mw.leUpdateSrc.Text()
+	keepAwake := false
+	mw.cfg.mutate(func() {
+		mw.cfg.Port = port
+		mw.cfg.AutoUpdate = mw.cbAutoUpdate.Checked()
+		mw.cfg.AutoInstallUpdates = mw.cbAutoInstall.Checked()
+		keepAwake = mw.cbKeepAwakePulse.Checked()
+		mw.cfg.KeepAwakePulse = keepAwake
+		mw.cfg.UpdateSource = mw.leUpdateSrc.Text()
+	})
+	SetKeepAwakePulseEnabled(keepAwake)
 
 	if err := mw.cfg.Save(); err != nil {
 		walk.MsgBox(mw.MainWindow, "保存失败", fmt.Sprintf("无法保存配置：%v", err), walk.MsgBoxIconError)

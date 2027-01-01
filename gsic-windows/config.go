@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -20,6 +21,14 @@ const DefaultPort = 28789
 // Config is the runtime configuration. The token is never hard-coded:
 // flag > GSIC_TOKEN env > config file > auto-generated and saved.
 type Config struct {
+	// mu serializes field writes against Save's reads (Issue #8,
+	// 2026-12-10: -race caught RegenerateToken writing Token while
+	// IssueDeviceToken's Save read it). All field writes outside
+	// startup Load must go through mutate; Save holds mu while
+	// marshaling. Lock order: pairLifecycleMu -> pairedMu -> mu,
+	// never the reverse (mutate never calls into pairing code, and
+	// Save never takes the pairing locks).
+	mu                 sync.Mutex
 	Port               int       `json:"port"`
 	Token              string    `json:"token"`
 	AutoUpdate         bool      `json:"auto_update"`
@@ -168,8 +177,19 @@ func LoadConfig(flagPort int, flagToken, flagDataDir string) (*Config, error) {
 	return cfg, nil
 }
 
+// mutate applies fn to the config while holding the save mutex, so a
+// field write can never race Config.Save reading the same field.
+// fn must not call Save (it would deadlock) — set the fields here,
+// then call Save after mutate returns.
+func (c *Config) mutate(fn func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	fn()
+}
+
 // Save persists port + token + update settings to config.json (0600).
 func (c *Config) Save() error {
+	c.mu.Lock()
 	auto := c.AutoUpdate
 	autoInstall := c.AutoInstallUpdates
 	allowLAN := c.AllowLAN
@@ -187,6 +207,7 @@ func (c *Config) Save() error {
 		TailscaleAuthKey:   c.TailscaleAuthKey,
 		PairedDevices:      c.PairedDevices,
 	}, "", "  ")
+	c.mu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -202,11 +223,15 @@ func RegenerateToken(cfg *Config) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	cfg.Token = tok
-	cfg.ClearPairedDevices()
+	// Issue #8: the token write must not race Config.Save reading it
+	// on another goroutine (e.g. a pairing redemption in flight).
+	cfg.mutate(func() { cfg.Token = tok })
 	// Issue #3 (2026-11-29 follow-up): rotation must also void any
 	// pending pairing code handed out under the old token.
-	InvalidatePairingCode()
+	// Issue #8: clearing devices and voiding the code must be one
+	// atomic step — separate calls leave a window for a redemption
+	// to mint a credential after the clear.
+	revokePairingForMasterTokenChange(cfg)
 	if err := cfg.Save(); err != nil {
 		return "", err
 	}

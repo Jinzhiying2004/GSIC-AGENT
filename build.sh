@@ -75,12 +75,17 @@ fi
 # gsic-tsnet：内置 Tailscale 节点小进程（linux-arm64，tsnet 库原创程序，源码 tools/gsic-tsnet）。
 # 二进制不进 git 推送管线；缺失或源码更新时，若本机有 Go 则自动交叉编译重编，
 # 无 Go 时沿用已有二进制；两者都没有则直接报错，不静默出一个没有节点的包。
-if [ ! -f assets/gsic-tsnet ] || [ ! -s assets/gsic-tsnet ] || [ tools/gsic-tsnet/main.go -nt assets/gsic-tsnet ]; then
-  # 注意：tsnet 依赖的 go-json-experiment 原型版要求 Go 1.25+ + jsonv2 实验 API，
-  # Go 1.27 已删该实验 API 下的旧符号，用 1.27 编译必败；Go 1.26.11 已实测可编
-  #（2026-11-22，govulncheck 修漏洞时验证），故此处固定 Go 1.26.11。
+if [ ! -f assets/gsic-tsnet ] || [ ! -s assets/gsic-tsnet ] || [ tools/gsic-tsnet/main.go -nt assets/gsic-tsnet ] || [ tools/gsic-tsnet/go.mod -nt assets/gsic-tsnet ] || [ tools/gsic-tsnet/go.sum -nt assets/gsic-tsnet ]; then
+  # 注意：tsnet 依赖的 go-json-experiment/json 已升到 v1.27.2（2026-12-10，
+  # Issue #8 跟进：旧原型版在 Go 1.27 下编译失败，`go test ./...` 被
+  # alias.go 缺符号挡住）。2026-12-13 Issue #10 跟进：x/net 升 v0.64.0
+  # （修 GO-2026-7051/7052），go.mod 加 toolchain go1.26.12（1.26.11
+  # 标准库有 GO-2026-7037/7039/7049/7051/7052 符号级命中，1.26.12 已修）；
+  # 本机 go 若仍是 1.26.11，靠 toolchain 指令自动下载 1.26.12（需联网一次）。
+  # 重编条件含 go.mod/go.sum：只升依赖不改 main.go 时也必须重编，
+  # 否则会把旧依赖的二进制打进包。
   if [ -x "$HOME/workspace/.go126/bin/go" ]; then
-    echo "== gsic-tsnet 交叉编译（linux/arm64，Go 1.26.11 + jsonv2） =="
+    echo "== gsic-tsnet 交叉编译（linux/arm64，Go 1.26.12 + jsonv2） =="
     export PATH="$HOME/workspace/.go126/bin:$PATH"
     export GOEXPERIMENT=jsonv2
     export GOPATH="$HOME/workspace/.gopath" GOMODCACHE="$HOME/workspace/.go-modcache"
@@ -91,7 +96,7 @@ if [ ! -f assets/gsic-tsnet ] || [ ! -s assets/gsic-tsnet ] || [ tools/gsic-tsne
     (cd tools/gsic-tsnet && go build -trimpath -ldflags "-s -w" -o ../../assets/gsic-tsnet .)
     chmod +x assets/gsic-tsnet
   elif [ ! -s assets/gsic-tsnet ]; then
-    echo "错误：assets/gsic-tsnet 缺失且本机无 Go 1.26.11（应位于 ~/workspace/.go126/bin/go），无法内置 Tailscale 节点" >&2
+    echo "错误：assets/gsic-tsnet 缺失且本机无 Go（应位于 ~/workspace/.go126/bin/go，toolchain 指令会拉 1.26.12），无法内置 Tailscale 节点" >&2
     exit 1
   else
     echo "警告：无 Go，沿用已有 assets/gsic-tsnet（源码有更新但未重编）"

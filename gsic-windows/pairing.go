@@ -18,6 +18,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math/big"
 	"strings"
@@ -57,6 +58,50 @@ type PairedDeviceView struct {
 	ID            string `json:"id"`
 	Device        string `json:"device"`
 	RemainingDays int    `json:"remainingDays"`
+}
+
+// pairLifecycleMu serializes pairing redemption against master-token
+// changes (Issue #8, 2026-12-10 follow-up): ValidatePairingCode +
+// IssueDeviceToken must be one atomic step, and so must
+// ClearPairedDevices + InvalidatePairingCode. Otherwise a redemption
+// that validated its code before a rotation can persist a credential
+// after the rotation cleared the list, leaving a credential minted
+// under the old token generation valid under the new one.
+// Inner locks (pairCodeMu, pairedMu) are only ever taken while
+// holding pairLifecycleMu on these two paths, and never the other
+// way round, so no lock-order cycle exists.
+var pairLifecycleMu sync.Mutex
+
+// pairTestPauseBeforeIssue is a test-only hook run between code
+// validation and credential issuance, while pairLifecycleMu is held.
+var pairTestPauseBeforeIssue func()
+
+// errInvalidPairingCode marks a wrong/expired/voided pairing code.
+var errInvalidPairingCode = errors.New("invalid pairing code")
+
+// redeemPairingCode validates a one-time code and issues a device
+// credential as one atomic step with respect to master-token rotation.
+func redeemPairingCode(cfg *Config, code, device string) (PairedDevice, error) {
+	pairLifecycleMu.Lock()
+	defer pairLifecycleMu.Unlock()
+	if !ValidatePairingCode(code) {
+		return PairedDevice{}, errInvalidPairingCode
+	}
+	if pairTestPauseBeforeIssue != nil {
+		pairTestPauseBeforeIssue()
+	}
+	return cfg.IssueDeviceToken(device)
+}
+
+// revokePairingForMasterTokenChange voids all device credentials and
+// any pending pairing code as one atomic step with respect to
+// redemption (Issue #8): the two must never run as separate calls
+// with a redemption slipping between them.
+func revokePairingForMasterTokenChange(cfg *Config) {
+	pairLifecycleMu.Lock()
+	defer pairLifecycleMu.Unlock()
+	cfg.ClearPairedDevices()
+	InvalidatePairingCode()
 }
 
 // ---- pairing code (process-wide memory state, shared by the HTTP

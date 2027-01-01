@@ -121,6 +121,34 @@ curl -X POST "http://手机IP:28789/patch" -H "X-Token: xxx" \
   manifest/res/assets 变更不能打补丁，仍需整包安装
 - ⚠️ 推送前请按铁律先问用户「推吗」，确认后再推
 
+### POST /file/push — 文件推送保存（v4.44+）
+```bash
+curl -X POST "http://手机IP:28789/file/push?name=gsic-4.44.apk&dir=download" \
+  -H "X-Token: xxx" -H "Content-Type: application/octet-stream" \
+  --data-binary @gsic-4.44.apk
+# {"ok":true,"path":"/storage/emulated/0/Download/GSIC/gsic-4.44.apk","size":27755932,"md5":"..."}
+```
+- body 为文件二进制，上限 512MB，读取时限 10 分钟（其他端点仍 1MB/30 秒）
+- `dir=download`（默认）存 `Download/GSIC/`；`dir=inbox` 存 App 私有 `files/inbox/`
+- 文件名只取 basename 防穿越；先写 `.part` 再改名，半截不冒充完整
+- 云端一条命令：`python3 ~/workspace/push_file.py <文件> [--dir download|inbox] [--install-after]`
+
+### POST /app/install — 远控静默安装（v4.44+）
+```bash
+curl -X POST "http://手机IP:28789/app/install" -H "X-Token: xxx" \
+  -d '{"path":"/storage/emulated/0/Download/GSIC/gsic-4.44.apk"}'
+# {"ok":true,"package":"com.gsic.app","versionName":"4.44","versionCode":256,"self":true,"installing":true}
+```
+- 只许装 `Download/`、App 私有目录、`/data/local/tmp/` 下的 APK
+- root 静默安装（复用自更新 installApk）；装 GSIC 自己先回执、延迟 1 秒再装，节点重启后查版本确认
+
+### POST /update/check — 远控触发自更新检查（v4.44+）
+```bash
+curl -X POST "http://手机IP:28789/update/check" -H "X-Token: xxx" -d '{}'
+# {"ok":true,"current":"4.44","checking":true}
+```
+- 异步走既有 silentCheck（Muse 下载器优先、GitHub 回落），有新版后台静默下载安装
+
 ## 应用内自更新校验（Issue #3，与 Windows #4 同款硬拒绝口径）
 
 - `version.json` 必须带 `sha256` 字段（构建时由 build.sh 对签名后的 APK 算出）

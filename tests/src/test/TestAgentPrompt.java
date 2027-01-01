@@ -34,6 +34,7 @@ public class TestAgentPrompt {
 
     public static void main(String[] args) throws Exception {
         qrText();
+        connectTextOrNull();
         fillTemplateRealAsset();
         loadTemplateFromAssets();
         loadTemplateFallback();
@@ -50,6 +51,22 @@ public class TestAgentPrompt {
         check(qr.contains("/pair"), "二维码文本：含 /pair 指引");
         check(!qr.contains(FAKE_MASTER), "二维码文本：不含主 Token");
         check(!qr.contains("Token："), "二维码文本：无 Token 字段");
+    }
+
+    // Issue #3（2026-12-17）：云端操控复制入口与二维码同文本，
+    // 无 Tailnet 地址返回 null（不回退局域网），不含主 Token。
+    static void connectTextOrNull() {
+        check(AgentPrompt.connectTextOrNull(null, 28789, "ABCDEFGH") == null,
+                "复制连接信息：无 Tailnet 地址返回 null");
+        check(AgentPrompt.connectTextOrNull("", 28789, "ABCDEFGH") == null,
+                "复制连接信息：空地址返回 null");
+        check(AgentPrompt.connectTextOrNull("  ", 28789, "ABCDEFGH") == null,
+                "复制连接信息：空白地址返回 null");
+        String t = AgentPrompt.connectTextOrNull("100.64.0.1", 28789, "ABCDEFGH");
+        check(t != null && t.contains("100.64.0.1:28789") && t.contains("ABCDEFGH")
+                && t.contains("/pair"), "复制连接信息：含地址+配对码+/pair 指引");
+        check(t != null && !t.contains(FAKE_MASTER) && !t.contains("Token："),
+                "复制连接信息：不含主 Token");
     }
 
     static String realTemplate() throws Exception {

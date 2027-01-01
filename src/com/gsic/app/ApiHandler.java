@@ -29,6 +29,17 @@ public class ApiHandler implements AgentHttpServer.Handler {
         this.pairingManager = new PairingManager(this.ctx);
     }
 
+    private static String md5Hex(byte[] data) {
+        try {
+            byte[] d = java.security.MessageDigest.getInstance("MD5").digest(data);
+            StringBuilder sb = new StringBuilder(32);
+            for (byte b : d) sb.append(String.format("%02x", b & 0xff));
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     public String getToken() {
         return tokenManager.getToken();
     }
@@ -539,6 +550,121 @@ public class ApiHandler implements AgentHttpServer.Handler {
                         .put("file", true)
                         .put("name", name)
                         .put("size", f.length()).toString();
+            }
+            case "/file/push": {
+                // v4.44：文件推送下载（用户 12-21 亲令）——Muse 经隧道
+                // 把文件直接 POST 进手机保存，不再分片 base64。
+                // POST /file/push?name=文件名&dir=download|inbox，body 为
+                // 文件二进制。dir=download 存 /sdcard/Download/GSIC/，
+                // dir=inbox 存 App 私有 files/inbox/。鉴权已在入口统一做。
+                if (!"POST".equalsIgnoreCase(method)) {
+                    return new JSONObject().put("ok", false).put("error", "POST required").toString();
+                }
+                String name = query.get("name");
+                if (name == null || name.isEmpty()) {
+                    return new JSONObject().put("ok", false).put("error", "missing name").toString();
+                }
+                // 只取 basename，防路径穿越
+                name = new java.io.File(name).getName();
+                if (name.isEmpty() || name.contains("..")) {
+                    return new JSONObject().put("ok", false).put("error", "invalid name").toString();
+                }
+                if (rawBody == null || rawBody.length == 0) {
+                    return new JSONObject().put("ok", false).put("error", "empty body").toString();
+                }
+                String dir = query.getOrDefault("dir", "download");
+                java.io.File outDir;
+                if ("inbox".equals(dir)) {
+                    outDir = new java.io.File(ctx.getFilesDir(), "inbox");
+                } else if ("download".equals(dir)) {
+                    outDir = new java.io.File(
+                            android.os.Environment.getExternalStoragePublicDirectory(
+                                    android.os.Environment.DIRECTORY_DOWNLOADS), "GSIC");
+                } else {
+                    return new JSONObject().put("ok", false).put("error", "invalid dir").toString();
+                }
+                if (!outDir.exists()) outDir.mkdirs();
+                java.io.File out = new java.io.File(outDir, name);
+                // 先写临时文件再改名，半截文件不冒充完整文件
+                java.io.File tmp = new java.io.File(outDir, name + ".part");
+                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) {
+                    fos.write(rawBody);
+                    fos.flush();
+                }
+                if (out.exists()) out.delete();
+                if (!tmp.renameTo(out)) {
+                    return new JSONObject().put("ok", false).put("error", "rename failed").toString();
+                }
+                return new JSONObject().put("ok", true)
+                        .put("path", out.getAbsolutePath())
+                        .put("size", out.length())
+                        .put("md5", md5Hex(rawBody)).toString();
+            }
+            case "/app/install": {
+                // v4.44：远控安装——指定手机上已保存的 APK，root 静默
+                // 安装（复用自更新 installApk 路径）。POST {"path":"..."}。
+                // 装 GSIC 自己时先回执、延迟 1 秒再装（节点会重启，
+                // 装后查 /status 或 dumpsys 确认版本）。
+                if (!"POST".equalsIgnoreCase(method)) {
+                    return new JSONObject().put("ok", false).put("error", "POST required").toString();
+                }
+                String apkPath = "";
+                try {
+                    apkPath = new JSONObject(body).optString("path", "");
+                } catch (Exception ignored) {}
+                if (apkPath.isEmpty() || !apkPath.toLowerCase().endsWith(".apk")) {
+                    return new JSONObject().put("ok", false).put("error", "invalid path").toString();
+                }
+                java.io.File apk = new java.io.File(apkPath);
+                // 只许装受控目录里的包（推送落点 + 临时目录），防任意路径
+                String canon = apk.getCanonicalPath();
+                boolean allowed = canon.startsWith("/sdcard/Download/")
+                        || canon.startsWith("/storage/emulated/0/Download/")
+                        || canon.startsWith(ctx.getFilesDir().getCanonicalPath())
+                        || canon.startsWith("/data/local/tmp/");
+                if (!allowed) {
+                    return new JSONObject().put("ok", false).put("error", "path not allowed").toString();
+                }
+                if (!apk.exists() || !apk.isFile()) {
+                    return new JSONObject().put("ok", false).put("error", "not found").toString();
+                }
+                android.content.pm.PackageInfo pi = ctx.getPackageManager()
+                        .getPackageArchiveInfo(canon, 0);
+                if (pi == null) {
+                    return new JSONObject().put("ok", false).put("error", "bad apk").toString();
+                }
+                boolean self = ctx.getPackageName().equals(pi.packageName);
+                JSONObject r = new JSONObject().put("ok", true)
+                        .put("package", pi.packageName)
+                        .put("versionName", pi.versionName)
+                        .put("versionCode", pi.versionCode)
+                        .put("self", self);
+                if (self) {
+                    r.put("installing", true)
+                     .put("note", "self install, node will restart");
+                    final java.io.File f = apk;
+                    new Thread(() -> {
+                        try { Thread.sleep(1000); } catch (InterruptedException ignored) {}
+                        UpdateManager.installApk(ctx, f);
+                    }).start();
+                    return r.toString();
+                }
+                String res = UpdateManager.installApk(ctx, apk);
+                r.put("result", res == null ? "installer_opened" : res);
+                r.put("ok", "silent_ok".equals(res));
+                return r.toString();
+            }
+            case "/update/check": {
+                // v4.44：远控触发自更新检查（2026-11-24 承诺补齐）。
+                // 异步走既有 silentCheck（Muse 下载器优先、GitHub 回落），
+                // 立即回执当前版本；有新版时后台静默下载安装。
+                if (!"POST".equalsIgnoreCase(method)) {
+                    return new JSONObject().put("ok", false).put("error", "POST required").toString();
+                }
+                new Thread(() -> UpdateManager.silentCheck(ctx)).start();
+                return new JSONObject().put("ok", true)
+                        .put("current", AppInfo.VERSION)
+                        .put("checking", true).toString();
             }
             default:
                 return new JSONObject().put("ok", false).put("error", "unknown path").toString();

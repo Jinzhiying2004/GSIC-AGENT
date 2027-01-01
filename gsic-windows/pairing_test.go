@@ -353,3 +353,77 @@ func TestHandlePairEndToEnd(t *testing.T) {
 		t.Fatalf("status with master token = %d, want 200", rec5.Code)
 	}
 }
+
+// TestPairRaceWithRotate covers the Issue #8 (2026-12-10) follow-up:
+// a redemption racing master-token rotation. The redemption is paused
+// between code validation and credential issuance; rotation attempted
+// in that window must not leave the minted credential valid.
+// Before the fix the rotation cleared the (still empty) list first
+// and the redemption then persisted a credential under the old token
+// generation; after the fix the rotation waits on the lifecycle lock
+// and clears the credential the redemption just issued.
+func TestPairRaceWithRotate(t *testing.T) {
+	resetPairingCode()
+	cfg := newTestConfig(t)
+	code := GeneratePairingCode()
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	oldHook := pairTestPauseBeforeIssue
+	pairTestPauseBeforeIssue = func() {
+		close(entered)
+		<-release
+	}
+	t.Cleanup(func() { pairTestPauseBeforeIssue = oldHook })
+
+	type redeemResult struct {
+		cred PairedDevice
+		err  error
+	}
+	resCh := make(chan redeemResult, 1)
+	go func() {
+		cred, err := redeemPairingCode(cfg, code, "RaceAgent")
+		resCh <- redeemResult{cred, err}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("redemption did not reach the pre-issue pause")
+	}
+	rotateDone := make(chan error, 1)
+	go func() {
+		_, err := RegenerateToken(cfg)
+		rotateDone <- err
+	}()
+	// Let the rotation attempt to enter (blocked by the lifecycle
+	// lock once fixed) before releasing the redemption.
+	time.Sleep(500 * time.Millisecond)
+	close(release)
+
+	// Both sides must finish before asserting: the rotation's clear
+	// only lands after the redemption releases the lifecycle lock,
+	// so checking the credential before the rotation completes
+	// would race the clear itself.
+	select {
+	case err := <-rotateDone:
+		if err != nil {
+			t.Fatalf("rotate failed: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("rotation did not finish (deadlock?)")
+	}
+	select {
+	case r := <-resCh:
+		if r.err != nil {
+			t.Fatalf("redeem failed: %v", r.err)
+		}
+		if cfg.IsValidDeviceToken(r.cred.Token) {
+			t.Fatal("credential redeemed mid-rotation is still valid after rotation")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("redemption did not finish (deadlock?)")
+	}
+	if len(cfg.ListPairedDevices()) != 0 {
+		t.Fatal("device list not empty after rotation")
+	}
+}

@@ -95,14 +95,22 @@ public class BootReceiver extends BroadcastReceiver {
         }
         if (userStopped(ctx)) return;
         if (AgentService.isRunning()) return;
+        Intent i = new Intent(ctx, AgentService.class);
         try {
-            Intent i = new Intent(ctx, AgentService.class);
             if (Build.VERSION.SDK_INT >= 26) {
                 ctx.startForegroundService(i);
             } else {
                 ctx.startService(i);
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            // 2027-01-01：不再静默吞掉——前台服务启动被拒时退回普通
+            // startService 再试一次，并留日志供事后定位。
+            android.util.Log.e("BootReceiver", "startForegroundService failed", e);
+            try {
+                ctx.startService(i);
+            } catch (Exception e2) {
+                android.util.Log.e("BootReceiver", "startService failed", e2);
+            }
         }
     }
 }

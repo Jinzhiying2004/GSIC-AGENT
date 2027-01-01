@@ -108,6 +108,32 @@ public class PairingManager {
         invalidateCode();
     }
 
+    /**
+     * Issue #8（2026-12-10 跟进）：主 Token 轮换/吊销/自动过期时，
+     * 清设备凭据与作废配对码必须是同一个原子步骤。两步分开调用时，
+     * 正在兑换的配对（码已校验、凭据未及签发）会夹在中间：吊销先清
+     * 空了列表，兑换随后把新凭据落盘，旧代下校验的码在新代下留下
+     * 有效凭据。本方法在类锁下一次完成两步；TokenManager 的轮换/
+     * 吊销/过期路径一律走这里，不再分开调 clearAllDevices +
+     * invalidatePendingCode。handlePair() 同样在类锁下完成“校验码 +
+     * 签发凭据”，两者互斥，旧代凭据不可能在新代下存活。
+     */
+    public static synchronized void revokeAllForMasterTokenChange(Context ctx) {
+        clearAllDevices(ctx);
+        invalidateCode();
+    }
+
+    /** 仅供测试：在 handlePair 校验码成功、签发凭据之前暂停（模拟兑换中途的轮换） */
+    private static volatile Runnable testPauseBeforeIssue;
+
+    public static void setPauseBeforeIssueForTest(Runnable r) {
+        testPauseBeforeIssue = r;
+    }
+
+    public static void clearPauseBeforeIssueForTest() {
+        testPauseBeforeIssue = null;
+    }
+
     /** 校验配对码：成功即消费（一次有效）；失败计次，满 5 次作废 */
     public static synchronized boolean validateCode(String code) {
         if (code == null || currentCode == null) return false;
@@ -287,10 +313,18 @@ public class PairingManager {
             String device = bj.optString("device", "").trim();
             if (device.isEmpty()) device = "未命名设备";
             if (device.length() > 64) device = device.substring(0, 64);
-            if (code.isEmpty() || !validateCode(code)) {
-                return r.put("ok", false).put("error", "invalid_code");
+            // Issue #8：校验码与签发凭据在类锁下原子完成，中间不许插进
+            // 轮换/吊销（见 revokeAllForMasterTokenChange），否则旧代下
+            // 校验的码会在新代下留下有效凭据。
+            JSONObject cred;
+            synchronized (PairingManager.class) {
+                if (code.isEmpty() || !validateCode(code)) {
+                    return r.put("ok", false).put("error", "invalid_code");
+                }
+                Runnable pause = testPauseBeforeIssue;
+                if (pause != null) pause.run();
+                cred = issueDeviceToken(device);
             }
-            JSONObject cred = issueDeviceToken(device);
             if (cred == null) {
                 return r.put("ok", false).put("error", "pairing_failed");
             }

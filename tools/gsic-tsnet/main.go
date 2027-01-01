@@ -21,6 +21,9 @@
 //	                        类别（控制面 400/超时/DNS 失败等），绝不含密钥、
 //	                        链接、节点密钥；Java 层卡面展示，替代干巴巴的
 //	                        “正在拉取”
+//	TSNET_DNS=<MagicDNS 全名>  https 监听就绪时报一次（去尾点），
+//	                        如 gsic-2.<tailnet>.ts.net；https 443 与
+//	                        http 28789 同样转发到本机 GSIC，接口不变。
 //	TSNET_NET=<BackendState>  监听就绪后每 15 秒查一次 LocalClient 状态，
 //	                        变化即报一行（如 Running），60 秒无变化也重报
 //	                        一次当作活信号；Java 层据此判断节点是真连着
@@ -381,27 +384,81 @@ func realMain() int {
 	// v4.21：运行态上报 goroutine（见 reportNetState）。
 	go reportNetState(srv, done)
 
+	// https MagicDNS 监听（443）：与 http 28789 并行、同样转发到本机
+	// GSIC。单独 goroutine 起，失败只记日志重试，绝不拖垮 http 主监听
+	// （tailnet 未开 MagicDNS/HTTPS 时 ListenTLS 会报错，等管理员开启后
+	// 下一轮重试自动起来，无需重启进程）。
+	go serveTLS(srv, *forward, done)
+
 	go func() {
 		<-done
 		ln.Close()
 		closeAll()
 	}()
 
+	serveListener(ln, *forward, done)
+	return 0
+}
+
+// serveListener：一个监听器的 Accept 循环，http 与 https 共用。
+// done 关闭后 Accept 出错即返回；其余接受错误记一笔继续，不退出。
+func serveListener(ln net.Listener, forward string, done chan struct{}) {
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			select {
 			case <-done:
-				return 0
+				return
 			default:
 			}
-			// 监听器已关之外的接受错误：记一笔继续，不退出进程。
 			fmt.Fprintln(os.Stderr, "TSNET_LOG accept error: "+err.Error())
 			time.Sleep(200 * time.Millisecond)
 			continue
 		}
-		go proxyConn(c, *forward)
+		go proxyConn(c, forward)
 	}
+}
+
+// serveTLS：https 443 监听。ListenTLS 要求 tailnet 已开 MagicDNS 与
+// HTTPS（证书由控制面签发、公开可信）；未开时报错，60 秒后重试，
+// 直到成功或进程停止。成功后报 TSNET_DNS=<MagicDNS 全名>（去尾点）。
+func serveTLS(srv *tsnet.Server, forward string, done chan struct{}) {
+	for {
+		ln, err := srv.ListenTLS("tcp", ":443")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "TSNET_LOG https listen failed: "+sanitizeOneLine(err.Error()))
+			select {
+			case <-done:
+				return
+			case <-time.After(60 * time.Second):
+			}
+			continue
+		}
+		if dns := magicDNSName(srv); dns != "" {
+			emit("TSNET_DNS=" + dns)
+		}
+		fmt.Fprintln(os.Stderr, "gsic-tsnet https listening on tailnet :443, forwarding to "+forward)
+		go func() {
+			<-done
+			ln.Close()
+		}()
+		serveListener(ln, forward, done)
+		return
+	}
+}
+
+// magicDNSName：从 LocalClient Status 的 Self.DNSName 取 MagicDNS
+// 全名并去尾点；拿不到返回空（不影响 https 转发本身）。
+func magicDNSName(srv *tsnet.Server) string {
+	lc, err := srv.LocalClient()
+	if err != nil || lc == nil {
+		return ""
+	}
+	st, err := lc.Status(context.Background())
+	if err != nil || st == nil || st.Self == nil {
+		return ""
+	}
+	return strings.TrimSuffix(st.Self.DNSName, ".")
 }
 
 // reportNetState：v4.21 运行期后端状态上报。监听就绪后每 15 秒查一次

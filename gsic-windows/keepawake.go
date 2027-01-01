@@ -4,6 +4,7 @@ package main
 
 import (
 	"crypto/tls"
+	"fmt"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -132,12 +133,21 @@ func activityPulse() {
 	pulseMu.Unlock()
 
 	// Outbound network I/O: fetch headers only, never the body.
+	// Network success means an HTTP 2xx response, not merely "the
+	// request did not fail at the transport layer" (Issue #7
+	// follow-up, 2026-12-05 review): a 403/500 from the target is a
+	// failed pulse, not proof of activity.
 	resp, err := pulseHTTPClient.Get(keepAwakePulseURL)
 	pulseMu.Lock()
 	if err != nil {
 		pulseNetFail++
 		pulseLastErr = err.Error()
 		Logf("keep-awake pulse: network GET failed (%v)", err)
+	} else if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		resp.Body.Close()
+		pulseNetFail++
+		pulseLastErr = fmt.Sprintf("HTTP %s", resp.Status)
+		Logf("keep-awake pulse: network GET returned %s", resp.Status)
 	} else {
 		resp.Body.Close()
 		pulseNetOK++
@@ -237,8 +247,8 @@ func KeepAwakeActive() bool {
 }
 
 // KeepAwakePulseStats returns the activity-pulse counters: attempts,
-// network successes, network failures, time of the last attempt, and
-// the last network error ("" when the last attempt succeeded).
+// HTTP 2xx successes, failures, time of the last attempt, and the
+// last network error ("" when the last attempt succeeded).
 func KeepAwakePulseStats() (attempts, ok, fail int64, last time.Time, lastErr string) {
 	pulseMu.Lock()
 	defer pulseMu.Unlock()

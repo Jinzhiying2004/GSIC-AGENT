@@ -131,6 +131,7 @@ public class AgentHttpServer {
         try (Socket s = sock) {
             s.setSoTimeout(30000);
             // Issue #1：单请求读取总时限（慢速滴灌也不能无限占线程）
+            // v4.44：/file/push 大文件通道在读完头部后放宽（见下）
             long deadline = System.currentTimeMillis() + REQUEST_DEADLINE_MS;
             InputStream in = s.getInputStream();
             OutputStream out = s.getOutputStream();
@@ -187,7 +188,17 @@ public class AgentHttpServer {
                 contentLen = Integer.parseInt(headers.getOrDefault("content-length", "0"));
             } catch (NumberFormatException ignored) {
             }
-            byte[] bodyBytes = new byte[Math.min(contentLen, 1 << 20)];
+            // v4.44：文件推送通道——/file/push 允许大 body（上限 512MB）
+            // 且读取时限放宽到 10 分钟（隧道推 30MB APK 不能被 30 秒
+            // 时限和 1MB 上限截断）；其他端点维持原上限与时限。
+            boolean bigBody = "/file/push".equals(path);
+            if (bigBody) {
+                deadline = System.currentTimeMillis() + 600000L;
+                s.setSoTimeout(120000);
+            }
+            int cap = bigBody ? (512 << 20) : (1 << 20);
+            if (contentLen > cap) return; // 超上限直接断开，不读 body
+            byte[] bodyBytes = new byte[Math.min(contentLen, cap)];
             int read = 0;
             while (read < bodyBytes.length) {
                 if (System.currentTimeMillis() > deadline) return; // 读取超时，断开
@@ -195,7 +206,8 @@ public class AgentHttpServer {
                 if (r < 0) break;
                 read += r;
             }
-            String body = new String(bodyBytes, 0, read, StandardCharsets.UTF_8);
+            String body = bigBody ? ""
+                    : new String(bodyBytes, 0, read, StandardCharsets.UTF_8);
 
             String respBody;
             int code = 200;

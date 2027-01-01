@@ -32,14 +32,14 @@ import java.util.List;
  */
 public class MainActivity extends Activity {
 
-    private static final int ACCENT = 0xFF1E88E5;
+    private static final int ACCENT = 0xFF007AFF; // v4.43 systemBlue
     private static final int ACCENT_DARK = 0xFF1565C0;
     private static final int TAB_BG = 0xFFF0F0F0;
     // v4.07 夜间模式：这两处硬编码文字色不能再写死——
     // 夜间卡片是深底，深灰文字会看不见。改成非常量，在 onCreate
     // 按夜间/日间赋值（视图都在 onCreate 之后建，读到的是新值）。
-    private static int TEXT_DARK = 0xFF333333;
-    private static int TEXT_GRAY = 0xFF777777;
+    private static int TEXT_DARK = 0xFF000000; // v4.43 label
+    private static int TEXT_GRAY = 0x993C3C43; // v4.43 secondaryLabel
     private static final int GREEN = 0xFF2E7D32;
     private static final int RED = 0xFFC62828;
 
@@ -80,6 +80,53 @@ public class MainActivity extends Activity {
     }
     // v2.64：tabBar 和 content 改字段，供焦点监听控制显隐
     private LinearLayout tabBarView;
+    // v4.45 iOS 27 玻璃层：顶栏/tab 栏背景 drawable 字段，
+    // 透明度滑杆实时改色（applyGlass）
+    private android.graphics.drawable.GradientDrawable appbarGlassBg;
+    private android.graphics.drawable.GradientDrawable tabGlassBg;
+    private TextView appbarTitleView;
+
+    private void applyGlass() {
+        try {
+            int c = DyColor.glassColor(this);
+            int st = DyColor.glassStroke(this);
+            if (appbarGlassBg != null) { appbarGlassBg.setColor(c); appbarGlassBg.setStroke(dp(1), st); }
+            if (tabGlassBg != null) { tabGlassBg.setColor(c); tabGlassBg.setStroke(dp(1), st); }
+        } catch (Exception ignored) {}
+    }
+
+    // v4.45 大标题（typography.md Conveying hierarchy：Large Title
+    // 34 粗体左对齐，更粗、让位于内容的排版）
+    private LinearLayout largeTitle(String title, String sub) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(10), dp(20), dp(4));
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(34);
+        t.setTypeface(t.getTypeface(), android.graphics.Typeface.BOLD);
+        t.setTextColor(DyColor.label(this));
+        box.addView(t);
+        if (sub != null && !sub.isEmpty()) {
+            TextView st = new TextView(this);
+            st.setText(sub);
+            st.setTextSize(13);
+            st.setTextColor(DyColor.secondaryLabel(this));
+            st.setPadding(0, dp(2), 0, 0);
+            box.addView(st);
+        }
+        return box;
+    }
+
+    // v4.45 分组小标题（lists-and-tables.md Style：分组头大写灰字）
+    private TextView sectionHeader(String s) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(13);
+        t.setTextColor(DyColor.secondaryLabel(this));
+        t.setPadding(dp(36), dp(16), dp(20), dp(4));
+        return t;
+    }
     private LinearLayout contentView;
 
     private TextView statusView, svcStatusView;
@@ -321,11 +368,16 @@ public class MainActivity extends Activity {
 
     /** 胶囊按钮：动态主色 + 涟漪（紧凑体型） */
     private void stylePillButton(Button b) {
-        int p = DyColor.primary(this);
-        android.graphics.drawable.GradientDrawable bg = rbg(p, 20);
-        b.setPadding(dp(14), dp(6), dp(14), dp(6));
-        b.setMinHeight(dp(36));
-        b.setMinimumHeight(dp(36));
+        // v4.45 iOS 27：主按钮系统蓝胶囊（buttons.md Style，
+        // 品牌色进内容层，控件与圆角同心）
+        int p = DyColor.systemBlue(this);
+        android.graphics.drawable.GradientDrawable bg = rbg(p, 28);
+        b.setTextSize(17);
+        b.setTypeface(b.getTypeface(), android.graphics.Typeface.BOLD);
+        b.setAllCaps(false);
+        b.setPadding(dp(20), dp(12), dp(20), dp(12));
+        b.setMinHeight(dp(50));
+        b.setMinimumHeight(dp(50));
         if (android.os.Build.VERSION.SDK_INT >= 21) {
             android.content.res.ColorStateList ripple =
                     android.content.res.ColorStateList.valueOf(0x40FFFFFF);
@@ -334,21 +386,23 @@ public class MainActivity extends Activity {
         } else {
             b.setBackground(bg);
         }
-        b.setTextColor(DyColor.onPrimary(this));
+        b.setTextColor(android.graphics.Color.WHITE);
     }
 
     private LinearLayout card() {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        android.graphics.drawable.GradientDrawable cbg = rbg(DyColor.surface(this), 24);
-        cbg.setStroke(dp(1), DyColor.outline(this));
+        // v4.43 inset grouped：次级分组底 + 12dp 圆角，无描边，
+        // 靠分组背景与卡片的明度差分层（lists-and-tables.md Style）
+        android.graphics.drawable.GradientDrawable cbg =
+                rbg(DyColor.secondaryGroupedBackground(this), 20); // v4.45 大圆角同心
         c.setBackground(cbg);
         int p = dp(16);
         c.setPadding(p, p, p, p);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(dp(16), dp(10), dp(16), dp(10));
+        lp.setMargins(dp(20), dp(8), dp(20), dp(8));
         c.setLayoutParams(lp);
         return c;
     }
@@ -356,9 +410,9 @@ public class MainActivity extends Activity {
     private TextView cardTitle(String s) {
         TextView t = new TextView(this);
         t.setText(s);
-        t.setTextSize(18);
+        t.setTextSize(22); // v4.45 Title 22
         t.setTypeface(t.getTypeface(), android.graphics.Typeface.BOLD);
-        t.setTextColor(DyColor.onSurface(this));
+        t.setTextColor(DyColor.label(this));
         t.setPadding(0, 0, 0, dp(8));
         return t;
     }
@@ -366,8 +420,8 @@ public class MainActivity extends Activity {
     private TextView bodyText(String s) {
         TextView t = new TextView(this);
         t.setText(s);
-        t.setTextSize(14);
-        t.setTextColor(TEXT_DARK);
+        t.setTextSize(17); // v4.45 Body 17
+        t.setTextColor(DyColor.label(this));
         t.setLineSpacing(dp(4), 1f);
         return t;
     }
@@ -375,8 +429,8 @@ public class MainActivity extends Activity {
     private TextView grayText(String s) {
         TextView t = new TextView(this);
         t.setText(s);
-        t.setTextSize(13);
-        t.setTextColor(TEXT_GRAY);
+        t.setTextSize(13); // v4.43 Footnote 层级
+        t.setTextColor(DyColor.secondaryLabel(this));
         return t;
     }
 
@@ -395,7 +449,7 @@ public class MainActivity extends Activity {
     /** 次级按钮：tonal 柔和风（浅底深字） */
     private void styleTonalButton(Button b) {
         android.graphics.drawable.GradientDrawable d =
-                rbg(DyColor.primaryContainer(this), 20);
+                rbg(DyColor.isDark(this) ? 0xFF2C2C2E : 0xFFE9E9EB, 28);
         if (android.os.Build.VERSION.SDK_INT >= 21) {
             android.content.res.ColorStateList ripple =
                     android.content.res.ColorStateList.valueOf(0x20000000);
@@ -404,16 +458,17 @@ public class MainActivity extends Activity {
         } else {
             b.setBackground(d);
         }
-        b.setTextColor(DyColor.onSurface(this));
-        b.setPadding(dp(14), dp(6), dp(14), dp(6));
-        b.setMinHeight(dp(36));
-        b.setMinimumHeight(dp(36));
+        b.setTextColor(DyColor.systemBlue(this));
+        b.setAllCaps(false);
+        b.setPadding(dp(18), dp(10), dp(18), dp(10));
+        b.setMinHeight(dp(44));
+        b.setMinimumHeight(dp(44));
     }
 
     private Button smallBtn(String s) {
         Button b = new Button(this);
         b.setText(s);
-        b.setTextSize(13);
+        b.setTextSize(15);
         styleTonalButton(b);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -446,8 +501,9 @@ public class MainActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         TextView t = new TextView(this);
         t.setText(title);
-        t.setTextSize(16);
-        t.setTextColor(TEXT_DARK);
+        t.setTextSize(17); // v4.43 Headline 层级
+        t.setTypeface(t.getTypeface(), android.graphics.Typeface.BOLD);
+        t.setTextColor(DyColor.label(this));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         row.addView(t, lp);
@@ -836,7 +892,22 @@ public class MainActivity extends Activity {
 
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
-        menu.setPadding(0, dp(8), 0, dp(100)); // v3.20：底部避让悬浮胶囊tab
+        menu.setPadding(0, dp(8), 0, dp(120));
+        menu.addView(largeTitle("主页", "GSIC · Muse 的手"));
+        // v4.45 主页英雄卡填充下半屏空白：品牌进内容层
+        LinearLayout hero = card();
+        TextView heroT = new TextView(this);
+        heroT.setText("让智能体替你操作这台手机");
+        heroT.setTextSize(22);
+        heroT.setTypeface(heroT.getTypeface(), android.graphics.Typeface.BOLD);
+        heroT.setTextColor(DyColor.label(this));
+        hero.addView(heroT);
+        TextView heroS = grayText("远控、通讯、终端都在底部标签里；"
+                + "状态、技能与定时任务在下方。版本 " + AppInfo.VERSION);
+        heroS.setPadding(0, dp(6), 0, 0);
+        hero.addView(heroS);
+        menu.addView(hero);
+        menu.addView(sectionHeader("功能"));
         LinearLayout homeList = menuCard();
         addMenuRow(homeList, "📊", "状态", "无障碍权限与服务状态",
                 v -> showHomeSection("status"));
@@ -976,7 +1047,8 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(12), dp(12), dp(12), dp(12));
+        row.setPadding(dp(16), dp(10), dp(12), dp(10));
+        row.setMinimumHeight(dp(56));
         row.setClickable(true);
         row.setFocusable(true);
         // 涟漪
@@ -987,17 +1059,17 @@ public class MainActivity extends Activity {
             row.setBackground(new android.graphics.drawable.RippleDrawable(
                     ripple, null, mask));
         }
-        // 图标圆
+        // v4.45 iOS 设置式彩色圆角方形图标底 + 白色图标
+        // （color.md System colors；lists-and-tables.md Style）
         TextView ic = new TextView(this);
         ic.setText(icon);
-        ic.setTextSize(20);
+        ic.setTextSize(16);
+        ic.setTextColor(android.graphics.Color.WHITE);
         ic.setGravity(Gravity.CENTER);
         android.graphics.drawable.GradientDrawable circle =
-                new android.graphics.drawable.GradientDrawable();
-        circle.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-        circle.setColor(DyColor.primaryContainer(this));
+                rbg(DyColor.iconTint(list.getChildCount() + title.hashCode()), 8);
         ic.setBackground(circle);
-        int sz = dp(44);
+        int sz = dp(30);
         LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(sz, sz);
         icLp.setMargins(0, 0, dp(12), 0);
         row.addView(ic, icLp);
@@ -1006,13 +1078,15 @@ public class MainActivity extends Activity {
         txt.setOrientation(LinearLayout.VERTICAL);
         TextView t1 = new TextView(this);
         t1.setText(title);
-        t1.setTextSize(16);
-        t1.setTextColor(DyColor.onSurface(this));
+        t1.setTextSize(17);
+        t1.setTextColor(DyColor.label(this));
         txt.addView(t1);
         TextView t2 = new TextView(this);
         t2.setText(sub);
         t2.setTextSize(13);
-        t2.setTextColor(DyColor.onSurfaceVariant(this));
+        t2.setSingleLine(true); // v4.45 副标题单行省略，箭头不被挤
+        t2.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        t2.setTextColor(DyColor.secondaryLabel(this));
         t2.setPadding(0, dp(2), 0, 0);
         txt.addView(t2);
         LinearLayout.LayoutParams txtLp = new LinearLayout.LayoutParams(
@@ -1022,16 +1096,16 @@ public class MainActivity extends Activity {
         TextView chev = new TextView(this);
         chev.setText("›");
         chev.setTextSize(22);
-        chev.setTextColor(DyColor.onSurfaceVariant(this));
+        chev.setTextColor(DyColor.secondaryLabel(this));
         row.addView(chev);
         row.setOnClickListener(onClick);
         // 分隔线
         if (list.getChildCount() > 0) {
             android.view.View div = new android.view.View(this);
-            div.setBackgroundColor(DyColor.outline(this));
+            div.setBackgroundColor(DyColor.separator(this));
             LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
-            divLp.setMargins(dp(68), 0, dp(12), 0);
+            divLp.setMargins(dp(58), 0, dp(12), 0);
             list.addView(div, divLp);
         }
         list.addView(row);
@@ -1084,7 +1158,7 @@ public class MainActivity extends Activity {
                 lp = new LinearLayout.LayoutParams(dp(56), dp(46));
                 lp.setMargins(0, dp(2), 0, dp(2));
             } else {
-                lp = new LinearLayout.LayoutParams(0, dp(46), 1f);
+                lp = new LinearLayout.LayoutParams(0, dp(52), 1f);
                 lp.setMargins(dp(2), 0, dp(2), 0);
             }
             t.setLayoutParams(lp);
@@ -1875,7 +1949,7 @@ public class MainActivity extends Activity {
 
             View div = new View(this);
             // v4.07 分割线跟 DyColor 走，夜间不再是浅灰线
-            div.setBackgroundColor(DyColor.outline(this));
+            div.setBackgroundColor(DyColor.separator(this));
             skillsBox.addView(div, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
         }
@@ -2095,7 +2169,9 @@ public class MainActivity extends Activity {
 
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
-        menu.setPadding(0, dp(8), 0, dp(100)); // v3.20：底部避让悬浮胶囊tab
+        menu.setPadding(0, dp(8), 0, dp(120));
+        menu.addView(largeTitle("远控", "把手机交给智能体"));
+        menu.addView(sectionHeader("服务与通道"));
         LinearLayout remoteList = menuCard();
         remoteSvcSub = addMenuRow(remoteList, "🌐", "远程控制服务",
                 "HTTP 服务开关（端口 " + AgentService.getPort(this) + "）",
@@ -3028,19 +3104,27 @@ public class MainActivity extends Activity {
         museSteps.setTextSize(13);
         museSteps.setTextColor(TEXT_DARK);
         museSteps.setLineSpacing(dp(3), 1f);
-        museSteps.setText("1. 手机安装 Tailscale 并登录你的账号\n"
-                + "2. 点下方「复制连接信息」，发给云端 Muse\n"
-                + "3. Muse 加入你的 tailnet 后，即可调用接口操控手机");
+        museSteps.setText("1. 手机安装 Tailscale 并登录你的账号（或用内置节点）\n"
+                + "2. 点下方「复制连接信息」，发给云端 Muse"
+                + "（含一次性配对码，10 分钟内有效，不含主 Token）\n"
+                + "3. Muse 用配对码换设备凭据后，即可调用接口操控手机");
         museCard.addView(museSteps);
         Button bCopy = btn("复制连接信息");
         bCopy.setOnClickListener(v -> {
             String info = buildMuseConnectInfo();
+            if (info == null) {
+                // Issue #3：无 Tailnet 地址不复制、不回退局域网
+                log("未检测到 Tailscale 地址，先连接 Tailscale 再复制");
+                Toast.makeText(this, "未检测到 Tailscale 地址，先连接 Tailscale 再复制。",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
             android.content.ClipboardManager cm =
                     (android.content.ClipboardManager)
                             getSystemService(CLIPBOARD_SERVICE);
             cm.setPrimaryClip(android.content.ClipData.newPlainText(
                     "GSIC连接信息", info));
-            log("已复制，发给云端 Muse 即可");
+            log("已复制（地址+一次性配对码），10 分钟内发给云端 Muse 即可");
         });
         museCard.addView(bCopy);
         // v3.11 Issue 1：Token 管理
@@ -3407,7 +3491,8 @@ public class MainActivity extends Activity {
     private LinearLayout buildTermPage() {
         LinearLayout inner = new LinearLayout(this);
         inner.setOrientation(LinearLayout.VERTICAL);
-        inner.setPadding(0, dp(8), 0, dp(100)); // v3.20：底部避让悬浮胶囊tab
+        inner.setPadding(0, dp(8), 0, dp(120));
+        inner.addView(largeTitle("终端", "内置 Termux 环境"));
 
         // 内置 Termux 环境卡片
         LinearLayout envCard = card();
@@ -3957,8 +4042,8 @@ public class MainActivity extends Activity {
                 + "【定时任务】\n"
                 + "四种类型：每天、每周几、每隔 N 分钟、一次性。到点自动执行技能，执行结果看「我的」页任务日志。\n\n"
                 + "【远控页：服务与云端操控】\n"
-                + "1. 远程控制服务：启停服务、改端口（默认 28789）、看/复制 token。服务只放行本机回环和 Tailscale 网段，同 WiFi 的其他设备连不上；token 别给别人，拿到就能操作你的手机。\n"
-                + "2. 云端操控：手机装 Tailscale 并与云端 Muse 同一账号组网，在本页复制连接信息（IP/端口/token）发给 Muse，它就能用 /status 看状态、/screen 读屏、/screenshot 截屏、/action 单步、/task 下达步骤任务。远控任务在主屏执行。\n"
+                + "1. 远程控制服务：启停服务、改端口（默认 28789）、看服务状态与 token。服务只放行本机回环和 Tailscale 网段，同 WiFi 的其他设备连不上；token 别给别人，拿到就能操作你的手机。\n"
+                + "2. 云端操控：手机装 Tailscale 并与云端 Muse 同一账号组网（或用内置节点），在本页复制连接信息（地址+一次性配对码，不含主 Token）发给 Muse，它先用配对码换设备凭据，就能用 /status 看状态、/screen 读屏、/screenshot 截屏、/action 单步、/task 下达步骤任务。远控任务在主屏执行。\n"
                 + "3. API 接口卡有每个接口的说明与示例。\n\n"
                 + "【虚拟屏】\n"
                 + "App 内手动跑的技能默认在虚拟屏里跑（需要 root）：不占用主屏，右上角悬浮预览能实时看到它在做什么，结束自动销毁。远控的任务在主屏执行。注意：系统相机在虚拟屏里不画图（MIUI 限制），涉及相机预览的任务请在主屏做。\n\n"
@@ -4142,6 +4227,7 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {}
         });
 
+        inner.addView(largeTitle("通讯", "给 Muse 下命令"));
         // 提示卡 + 通讯开关（v4.42：用户只在需要时打开）
         LinearLayout hintCard = card();
         hintCard.setOrientation(LinearLayout.VERTICAL);
@@ -4193,9 +4279,10 @@ public class MainActivity extends Activity {
         LinearLayout inputRow = new LinearLayout(this);
         inputRow.setOrientation(LinearLayout.HORIZONTAL);
         inputRow.setGravity(Gravity.CENTER_VERTICAL);
+        inputRow.setPadding(dp(16), dp(4), dp(16), dp(4)); // v4.45 防右缘裁切
         chatInput = new EditText(this);
         chatInput.setHint("输入命令…");
-        chatInput.setTextSize(15);
+        chatInput.setTextSize(17);
         // v4.36：深色模式适配——文字、提示、背景全部跟随 DyColor
         chatInput.setTextColor(DyColor.onSurface(this));
         chatInput.setHintTextColor(DyColor.onSurfaceVariant(this));
@@ -4203,8 +4290,9 @@ public class MainActivity extends Activity {
         android.graphics.drawable.GradientDrawable inputBg =
                 new android.graphics.drawable.GradientDrawable();
         inputBg.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
-        inputBg.setCornerRadius(dp(24));
-        inputBg.setColor(DyColor.surfaceVariant(this));
+        inputBg.setCornerRadius(dp(22));
+        inputBg.setColor(DyColor.glassColor(this));
+        inputBg.setStroke(dp(1), DyColor.glassStroke(this));
         chatInput.setBackground(inputBg);
         chatInput.setPadding(dp(16), dp(12), dp(16), dp(12));
         LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
@@ -4219,29 +4307,34 @@ public class MainActivity extends Activity {
         android.graphics.drawable.GradientDrawable attachBg =
                 new android.graphics.drawable.GradientDrawable();
         attachBg.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
-        attachBg.setCornerRadius(dp(24));
+        attachBg.setCornerRadius(dp(22));
         attachBg.setColor(DyColor.surfaceVariant(this));
         attachBtn.setBackground(attachBg);
-        attachBtn.setPadding(dp(14), dp(8), dp(14), dp(8));
+        attachBtn.setPadding(0, 0, 0, 0);
+        attachBtn.setMinWidth(0);
+        attachBtn.setMinimumWidth(0);
         attachBtn.setStateListAnimator(null);
         attachBtn.setOnClickListener(v -> pickChatFile());
-        LinearLayout.LayoutParams attachLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
+        LinearLayout.LayoutParams attachLp = new LinearLayout.LayoutParams(dp(44), dp(44));
         attachLp.setMargins(0, 0, dp(8), 0);
         inputRow.addView(attachBtn, attachLp);
         Button sendBtn = new Button(this);
-        sendBtn.setText("发送");
+        sendBtn.setText("↑"); // v4.45 圆形发送按钮
         sendBtn.setTextColor(android.graphics.Color.WHITE);
-        sendBtn.setTextSize(14);
+        sendBtn.setTextSize(20);
+        sendBtn.setTypeface(sendBtn.getTypeface(), android.graphics.Typeface.BOLD);
+        sendBtn.setContentDescription("发送");
         // 圆角按钮：主色底 + 圆角 24dp
         android.graphics.drawable.GradientDrawable btnBg =
                 new android.graphics.drawable.GradientDrawable();
         btnBg.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
-        btnBg.setCornerRadius(dp(24));
-        btnBg.setColor(ACCENT);
+        btnBg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        btnBg.setColor(DyColor.systemBlue(this));
         sendBtn.setBackground(btnBg);
-        sendBtn.setPadding(dp(20), dp(12), dp(20), dp(12));
+        sendBtn.setPadding(0, 0, 0, 0);
+        sendBtn.setMinWidth(0);
+        sendBtn.setMinimumWidth(0);
+        sendBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
         // 去掉 Button 默认的阴影和边框
         sendBtn.setStateListAnimator(null);
         sendBtn.setOnClickListener(v -> sendChatMessage());
@@ -4340,10 +4433,51 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
     }
 
+    // v4.45 外观卡：玻璃透明度滑杆（iOS 27 设置-外观-Liquid Glass，
+    // settings.md Best practices；实时生效并持久化）
+    private LinearLayout buildAppearanceCard() {
+        LinearLayout c = card();
+        c.addView(cardTitle("外观"));
+        TextView lab = new TextView(this);
+        lab.setText("玻璃透明度");
+        lab.setTextSize(17);
+        lab.setTextColor(DyColor.label(this));
+        c.addView(lab);
+        TextView hint = grayText("调节顶栏与底部标签栏的玻璃浓度，立即生效。");
+        hint.setPadding(0, dp(2), 0, dp(8));
+        c.addView(hint);
+        android.widget.SeekBar bar = new android.widget.SeekBar(this);
+        bar.setMax(100);
+        bar.setProgress(DyColor.glassAlpha(this));
+        bar.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar sb, int v, boolean fromUser) {
+                if (!fromUser) return;
+                SettingRegistry.setInt(MainActivity.this, "ui.glass_alpha", v);
+                applyGlass();
+            }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar sb) {}
+            @Override public void onStopTrackingTouch(android.widget.SeekBar sb) {}
+        });
+        c.addView(bar);
+        LinearLayout ends = new LinearLayout(this);
+        ends.setOrientation(LinearLayout.HORIZONTAL);
+        TextView l = grayText("超清");
+        TextView r = grayText("全着色");
+        r.setGravity(Gravity.END);
+        ends.addView(l, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        ends.addView(r, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        c.addView(ends);
+        return c;
+    }
+
     private LinearLayout buildMyPage() {
         LinearLayout inner = new LinearLayout(this);
         inner.setOrientation(LinearLayout.VERTICAL);
-        inner.setPadding(0, dp(8), 0, dp(100)); // v3.20：底部避让悬浮胶囊tab
+        inner.setPadding(0, dp(8), 0, dp(140)); // v4.45 底部避让 tab，不遮末卡
+        inner.addView(largeTitle("我的", "外观、更新与关于"));
+        inner.addView(buildAppearanceCard());
 
         // ---- 软件自检卡 ----
         inner.addView(buildSelfCheckCard());
@@ -5016,7 +5150,7 @@ public class MainActivity extends Activity {
         String[] names = {"主页", "远控", "通讯", "终端", "我的"};
         if (idx >= 0 && idx < names.length) b.setContentDescription(names[idx]);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                0, dp(46), 1f);
+                0, dp(58), 1f); // v4.45 图标+文字
         lp.setMargins(dp(2), 0, dp(2), 0);
         b.setLayoutParams(lp);
         b.setOnClickListener(v -> showPage(idx));
@@ -5121,7 +5255,7 @@ public class MainActivity extends Activity {
 
     private void refreshMuseCard(String token) {
         if (museTsStatus == null) return;
-        String tsIp = tailscaleIp();
+        String tsIp = tailnetIp();
         boolean appInstalled = isTailscaleAppInstalled();
         if (tsIp != null) {
             museTsStatus.setText("Tailscale：已连接 ✓（" + tsIp + "，云端可达）");
@@ -5137,29 +5271,22 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 生成发给云端 Muse 的连接信息文本（含 token，用户主动复制发出） */
-    private String buildMuseConnectInfo() {
-        String token = new ApiHandler(this).getToken();
-        String tsIp = tailscaleIp();
-        StringBuilder sb = new StringBuilder();
-        sb.append("GSIC · 云端操控连接信息\n");
-        int port = AgentService.getPort(this);
-        if (tsIp != null) {
-            sb.append("服务地址：http://").append(tsIp).append(":").append(port).append("\n");
-        } else {
-            sb.append("服务地址：http://").append(firstLocalIp())
-                    .append(":").append(port).append("（局域网，需先装 Tailscale）\n");
-        }
-        sb.append("Token：").append(token).append("\n");
-        sb.append("接口：GET /status ｜ GET /screen ｜ GET /screenshot ｜ POST /action ｜ POST /task\n");
-        sb.append("鉴权：请求头 X-Token");
-        return sb.toString();
+    /** Tailnet 地址：系统 Tailscale 网卡优先，其次内置 tsnet 节点；都没有返回 null。 */
+    private String tailnetIp() {
+        String ip = tailscaleIp();
+        if (ip != null) return ip;
+        String nodeIp = TsnetNode.getTailIp();
+        return (nodeIp == null || nodeIp.trim().isEmpty()) ? null : nodeIp.trim();
     }
 
-    private String firstLocalIp() {
-        String ips = localIps();
-        int i = ips.indexOf('，');
-        return i > 0 ? ips.substring(0, i) : ips;
+    /**
+     * Issue #3（2026-12-17 补充）：生成发给云端 Muse 的连接信息，
+     * 只含 Tailnet 地址 + 一次性配对码（与二维码同一文本），主 Token 不进剪贴板；
+     * 无 Tailnet 地址返回 null，不回退局域网 HTTP 地址。
+     */
+    private String buildMuseConnectInfo() {
+        return AgentPrompt.connectTextOrNull(tailnetIp(),
+                AgentService.getPort(this), PairingManager.getOrCreateCode());
     }
 
     @Override
@@ -5171,8 +5298,8 @@ public class MainActivity extends Activity {
             boolean night = SettingRegistry.getBool(this, "ui.night_mode", true);
             setTheme(night ? android.R.style.Theme_Material_NoActionBar
                     : android.R.style.Theme_Material_Light_NoActionBar);
-            TEXT_DARK = night ? 0xFFE6E1E5 : 0xFF333333;
-            TEXT_GRAY = night ? 0xFFAAAAAA : 0xFF777777;
+            TEXT_DARK = night ? 0xFFFFFFFF : 0xFF000000;
+            TEXT_GRAY = night ? 0x99EBEBF5 : 0x993C3C43;
         } catch (Exception ignored) {}
         super.onCreate(savedInstanceState);
         // v3.97：去掉系统白条 ActionBar（应用主题自带，上面那条白底 GSIC），
@@ -5212,7 +5339,7 @@ public class MainActivity extends Activity {
         android.widget.FrameLayout root = new android.widget.FrameLayout(this);
         rootLayout = root;
         // v4.07 根背景跟 DyColor 走，夜间不再是浅灰底
-        root.setBackgroundColor(DyColor.surface(this));
+        root.setBackgroundColor(DyColor.groupedBackground(this)); // v4.43 分组背景
 
         LinearLayout content = new LinearLayout(this);
         contentView = content;
@@ -5227,19 +5354,24 @@ public class MainActivity extends Activity {
                 new android.graphics.drawable.GradientDrawable();
         appbarBg.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
         appbarBg.setCornerRadius(dp(28));
-        appbarBg.setColor(ACCENT);
+        // v4.45 iOS 27 玻璃顶栏（materials.md Liquid Glass）：
+        // 磨砂半透明 + 深描边 + 高光边缘，透明度滑杆可调
+        appbarBg.setColor(DyColor.glassColor(this));
+        appbarBg.setStroke(dp(1), DyColor.glassStroke(this));
+        appbarGlassBg = appbarBg;
         appbar.setBackground(appbarBg);
         appbar.setElevation(dp(8));
         TextView abTitle = new TextView(this);
         abTitle.setText("GSIC");
-        abTitle.setTextColor(Color.WHITE);
+        abTitle.setTextColor(DyColor.label(this));
         abTitle.setTextSize(20);
+        abTitle.setTypeface(abTitle.getTypeface(), android.graphics.Typeface.BOLD);
         abTitle.setPadding(dp(16), dp(12), dp(16), dp(12));
         appbar.addView(abTitle);
         // v4.00 顶部胶囊任务进度：单行跑马灯，超长文字横向滚动，
         // 只显示纯文字思考，不显示代码；无任务时隐藏，只留 GSIC
         appbarProgress = new TextView(this);
-        appbarProgress.setTextColor(Color.WHITE);
+        appbarProgress.setTextColor(DyColor.secondaryLabel(this));
         appbarProgress.setTextSize(13);
         appbarProgress.setSingleLine(true);
         appbarProgress.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE);
@@ -5286,9 +5418,11 @@ public class MainActivity extends Activity {
         android.graphics.drawable.GradientDrawable capsuleBg =
                 new android.graphics.drawable.GradientDrawable();
         capsuleBg.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
-        capsuleBg.setCornerRadius(dp(28));
-        // v4.07 夜间模式：胶囊底跟夜间走（深色半透明），日间仍是 85% 白
-        capsuleBg.setColor(DyColor.isDark(this) ? 0xD92D2C31 : 0xD9FFFFFF);
+        capsuleBg.setCornerRadius(dp(32));
+        // v4.45 浮动玻璃胶囊 tab 栏（tab-bars.md；liquid-glass.md）
+        capsuleBg.setColor(DyColor.glassColor(this));
+        capsuleBg.setStroke(dp(1), DyColor.glassStroke(this));
+        tabGlassBg = capsuleBg;
         tabBar.setBackground(capsuleBg);
         tabBar.setElevation(dp(8));
         tabHome = makeTab(TabIconView.HOME, 0);

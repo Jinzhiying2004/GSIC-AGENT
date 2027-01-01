@@ -22,8 +22,8 @@ public class TabIconView extends View {
     public static final int TERM = 3;
     public static final int MY = 4;
 
-    private static final int IDLE_COLOR = 0xFF666666;
-    private static final int IDLE_COLOR_NIGHT = 0xFFAAAAAA;
+    private static final int IDLE_COLOR = 0x993C3C43;
+    private static final int IDLE_COLOR_NIGHT = 0x99EBEBF5;
 
     private final int kind;
     private boolean active = false;
@@ -65,22 +65,31 @@ public class TabIconView extends View {
         // v4.07 夜间模式：未选中图标在深色胶囊上要浅一点才看得见
         int iconColor = DyColor.isDark(getContext())
                 ? IDLE_COLOR_NIGHT : IDLE_COLOR;
+        String[] labels = {"主页", "远控", "通讯", "终端", "我的"};
         if (active) {
-            bg.setColor(DyColor.primary(getContext()));
+            // v4.45 iOS 27：选中项玻璃高亮胶囊（浅色磨砂底+描边），
+            // 图标与文字用系统蓝（tab-bars.md Best practices）
+            boolean dark = DyColor.isDark(getContext());
+            bg.setColor(dark ? 0x40FFFFFF : 0xCCFFFFFF);
             float insetX = dp(3);
-            float insetY = dp(4);
+            float insetY = dp(3);
             float radius = (h - insetY * 2) / 2f;
-            canvas.drawRoundRect(new RectF(insetX, insetY, w - insetX, h - insetY),
-                    radius, radius, bg);
-            iconColor = Color.WHITE;
+            RectF pill = new RectF(insetX, insetY, w - insetX, h - insetY);
+            canvas.drawRoundRect(pill, radius, radius, bg);
+            Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
+            edge.setStyle(Paint.Style.STROKE);
+            edge.setStrokeWidth(dp(0.7f));
+            edge.setColor(DyColor.glassStroke(getContext()));
+            canvas.drawRoundRect(pill, radius, radius, edge);
+            iconColor = DyColor.systemBlue(getContext());
         }
         stroke.setColor(iconColor);
         fill.setColor(iconColor);
-        float iconSize = dp(23);
+        float iconSize = dp(22);
         float scale = iconSize / 24f;
-        stroke.setStrokeWidth(1.7f);
+        stroke.setStrokeWidth(dp(1.9f) / (iconSize / 24f) * 0.55f + 1.2f);
         canvas.save();
-        canvas.translate(w / 2f - 12f * scale, h / 2f - 12f * scale);
+        canvas.translate(w / 2f - 12f * scale, dp(5));
         canvas.scale(scale, scale);
         Path p = new Path();
         switch (kind) {
@@ -138,5 +147,12 @@ public class TabIconView extends View {
                 break;
         }
         canvas.restore();
+        // v4.45：图标下方文字标签（tab-bars.md：图标+文字并存）
+        Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+        tp.setColor(iconColor);
+        tp.setTextSize(dp(10));
+        tp.setTextAlign(Paint.Align.CENTER);
+        if (active) tp.setFakeBoldText(true);
+        canvas.drawText(labels[kind], w / 2f, h - dp(6), tp);
     }
 }

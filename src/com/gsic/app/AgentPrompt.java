@@ -64,6 +64,16 @@ public class AgentPrompt {
                 + "GET /agent-prompt 取完整操作说明，再开始工作。";
     }
 
+    /**
+     * Issue #3（2026-12-17 补充）：云端操控「复制连接信息」与二维码共用同一文本，
+     * 只含地址 + 一次性配对码；无 Tailnet 地址时返回 null（调用方提示先连
+     * Tailscale），绝不回退局域网地址、绝不放主 Token。
+     */
+    public static String connectTextOrNull(String tailIp, int port, String pairingCode) {
+        if (tailIp == null || tailIp.trim().isEmpty()) return null;
+        return qrConnectText(tailIp.trim(), port, pairingCode);
+    }
+
     /** 读模板（assets/agent_prompt.md），读不到或为空时用最小内置模板兜底。 */
     public static String loadTemplate(Context ctx) {
         try {

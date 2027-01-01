@@ -2,7 +2,11 @@
 # GSIC Windows 版交叉编译（Linux 上编 Windows exe + NSIS 安装包）。
 # 版本号从 main.go 的 Version / VersionCode 读取，与源码保持一致。
 #
-# 依赖：Go 1.25+、Python 3；安装包还需要 makensis（NSIS 3）。
+# 依赖：Go 1.26+、Python 3；安装包还需要 makensis（NSIS 3）。
+# go-json-experiment/json 已升 v1.27.2（Issue #8，2026-12-10）；
+# x/net 已升 v0.64.0、go.mod 固定 toolchain go1.26.12（Issue #10，
+# 2026-12-13：1.26.11 标准库与 x/net v0.62 以下有已知漏洞，
+# 本机 go 较旧时靠 toolchain 指令自动下载 1.26.12，需联网一次）。
 # rsrc 缺失时自动 go install；图标缺失时自动从 base64 内嵌文件还原。
 set -euo pipefail
 cd "$(dirname "$0")"

@@ -57,6 +57,7 @@ public class TestPairing {
             deviceMaxTen();
             rotateClearsDevices();
             rotateInvalidatesPendingCode();
+            pairRaceWithRotate();
             qrAndPromptNoMasterToken();
         } finally {
             PairingManager.clearClockForTest();
@@ -210,6 +211,60 @@ public class TestPairing {
                 "主 Token 轮换后待用配对码失效（Issue #3 跟进）");
         check(PairingManager.getCodeRemainingMs() < 0,
                 "主 Token 轮换后无待用配对码");
+    }
+
+    /**
+     * Issue #8（2026-12-10 跟进）：兑换与轮换的竞态。
+     * 兑换线程在“码已校验、凭据未签发”处暂停，轮换线程此时尝试进入：
+     * 修复前轮换先清了空列表、兑换随后把新凭据落盘，旧代凭据在轮换后
+     * 仍有效；修复后轮换被类锁挡住，直到兑换完成才清掉全部凭据。
+     * 兑换本身必须正常完成（只是在轮换后失效），且两线程都不能死锁。
+     */
+    static void pairRaceWithRotate() throws Exception {
+        setNow(base());
+        final FakeContext ctx = new FakeContext();
+        final PairingManager pm = new PairingManager(ctx);
+        final String code = PairingManager.generateCode();
+        final java.util.concurrent.CountDownLatch entered =
+                new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch release =
+                new java.util.concurrent.CountDownLatch(1);
+        PairingManager.setPauseBeforeIssueForTest(() -> {
+            entered.countDown();
+            try {
+                release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        final JSONObject[] result = new JSONObject[1];
+        Thread pairThread = new Thread(() -> {
+            result[0] = pm.handlePair(
+                    "{\"code\": \"" + code + "\", \"device\": \"RaceAgent\"}");
+        });
+        try {
+            pairThread.start();
+            check(entered.await(10, java.util.concurrent.TimeUnit.SECONDS),
+                    "配对竞态：兑换线程已进入校验后、签发前");
+            Thread rotateThread = new Thread(() -> new TokenManager(ctx).rotate());
+            rotateThread.start();
+            // 给轮换线程时间尝试进入（修复后它会被类锁挡住，直到兑换完成）
+            Thread.sleep(500);
+            release.countDown();
+            pairThread.join(10000);
+            rotateThread.join(10000);
+            check(!pairThread.isAlive() && !rotateThread.isAlive(),
+                    "配对竞态：兑换与轮换线程均正常结束（无死锁）");
+            String tok = result[0] == null ? "" : result[0].optString("token", "");
+            check(!tok.isEmpty(), "配对竞态：兑换本身正常完成并签发凭据");
+            check(!pm.isValidDeviceToken(tok),
+                    "配对竞态：轮换中途兑换的凭据在轮换后无效");
+            check(pm.listDevices().isEmpty(),
+                    "配对竞态：轮换后设备列表为空");
+        } finally {
+            PairingManager.clearPauseBeforeIssueForTest();
+            release.countDown();
+        }
     }
 
     static void qrAndPromptNoMasterToken() throws Exception {

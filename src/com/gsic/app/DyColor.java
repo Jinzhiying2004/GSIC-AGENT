@@ -87,4 +87,68 @@ public class DyColor {
     public static int onSurfaceVariant(Context ctx) {
         return sys(ctx, "system_neutral2_500", 0xFF777777);
     }
+
+    // v4.43 Apple HIG 语义色（color.md System colors）：
+    // 按角色命名、深浅双变体，不硬编码单一外观值。
+    /** 分组背景：页面底（systemGroupedBackground） */
+    public static int groupedBackground(Context ctx) {
+        return isDark(ctx) ? 0xFF000000 : 0xFFF2F2F7;
+    }
+
+    /** 次级分组背景：卡片底（secondarySystemGroupedBackground） */
+    public static int secondaryGroupedBackground(Context ctx) {
+        return isDark(ctx) ? 0xFF1C1C1E : 0xFFFFFFFF;
+    }
+
+    /** 主标签文字（label） */
+    public static int label(Context ctx) {
+        return isDark(ctx) ? 0xFFFFFFFF : 0xFF000000;
+    }
+
+    /** 次级标签文字（secondaryLabel，约 60% 不透明） */
+    public static int secondaryLabel(Context ctx) {
+        return isDark(ctx) ? 0x99EBEBF5 : 0x993C3C43;
+    }
+
+    /** 分隔线（separator，半透明发丝线） */
+    public static int separator(Context ctx) {
+        return isDark(ctx) ? 0x99545458 : 0x493C3C43;
+    }
+
+    // v4.45 iOS 27 Liquid Glass 精修：玻璃只用于控件/导航层
+    // （liquid-glass.md The two layers；materials.md Liquid Glass）。
+    // 透明度滑杆（设置-外观-Liquid Glass）：0=超清，100=全着色，
+    // 默认 50 中点；存 SettingRegistry ui.glass_alpha。
+    public static int glassAlpha(Context ctx) {
+        try {
+            int v = SettingRegistry.getInt(ctx, "ui.glass_alpha", 50);
+            return Math.max(0, Math.min(100, v));
+        } catch (Exception e) { return 50; }
+    }
+
+    /** 玻璃底色：随滑杆在超清与全着色间插值（磨砂感靠不透明度近似） */
+    public static int glassColor(Context ctx) {
+        boolean dark = isDark(ctx);
+        int base = dark ? 0x1C1C1E : 0xF2F2F7;
+        int a = 90 + (glassAlpha(ctx) * 165 / 100); // 90..255
+        return (a << 24) | base;
+    }
+
+    /** 玻璃描边：深色描边 + 高光边缘，与背景分离（iOS 27 精修） */
+    public static int glassStroke(Context ctx) {
+        return isDark(ctx) ? 0x66FFFFFF : 0x33000000;
+    }
+
+    /** iOS 设置式彩色图标底（color.md System colors） */
+    public static int iconTint(int idx) {
+        int[] pal = {0xFF007AFF, 0xFF34C759, 0xFFFF9500, 0xFFAF52DE,
+                0xFFFF3B30, 0xFF5AC8FA, 0xFF5856D6, 0xFFFF2D55,
+                0xFF8E8E93, 0xFF00C7BE};
+        return pal[Math.abs(idx) % pal.length];
+    }
+
+    /** 系统蓝（systemBlue）：主操作与选中态 */
+    public static int systemBlue(Context ctx) {
+        return isDark(ctx) ? 0xFF0A84FF : 0xFF007AFF;
+    }
 }

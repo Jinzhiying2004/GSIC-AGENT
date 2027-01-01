@@ -91,16 +91,39 @@ public class AgentService extends Service {
             CloudflareTunnel.stopProcessOnly();
         } catch (Exception ignored) {
         }
-        try {
-            stopSelf();
-        } catch (Exception ignored) {
-        }
+        // 2027-01-01 修复：不再 stopSelf——显式停止会解除 START_STICKY，
+        // 进程杀掉后只能指望 root 看门狗一层，12-29 深夜重启后即整机
+        // 失联数日。改为杀进程前先排一个 45 秒复活闹钟（BootReceiver），
+        // 与 START_STICKY、root 看门狗三层互相兜底。
+        scheduleResurrectionAlarm();
         try {
             new android.os.Handler(android.os.Looper.getMainLooper())
                     .postDelayed(() -> {
                         android.os.Process.killProcess(
                                 android.os.Process.myPid());
                     }, 2000);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 杀进程前排复活闹钟：45 秒后 BootReceiver 检查服务并拉起。
+     * 闹钟存在系统里，进程死后仍触发；setAndAllowWhileIdle 穿 Doze。 */
+    private void scheduleResurrectionAlarm() {
+        try {
+            android.app.AlarmManager am = (android.app.AlarmManager)
+                    getSystemService(ALARM_SERVICE);
+            Intent i = new Intent(this, BootReceiver.class);
+            i.setAction("com.gsic.app.WATCHDOG");
+            android.app.PendingIntent pi = android.app.PendingIntent.getBroadcast(
+                    this, 422, i,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+            long when = System.currentTimeMillis() + 45_000;
+            if (Build.VERSION.SDK_INT >= 23) {
+                am.setAndAllowWhileIdle(
+                        android.app.AlarmManager.RTC_WAKEUP, when, pi);
+            } else {
+                am.set(android.app.AlarmManager.RTC_WAKEUP, when, pi);
+            }
         } catch (Exception ignored) {
         }
     }
@@ -242,23 +265,25 @@ public class AgentService extends Service {
             "#!/system/bin/sh\n"
             + "# gsic 常驻守护：服务进程不在就拉起；"
             + "用户手动停止（svc_off 标记）时不拉起\n"
-            + "sleep 40\n"
+            + "sleep 10\n"
             + "while true; do\n"
             + "  if [ ! -f /data/data/com.gsic.app/files/svc_off ]; then\n"
-            + "    pidof com.gsic.app >/dev/null 2>&1 || "
+            + "    pidof com.gsic.app >/dev/null 2>&1 || { "
+            + "am start-foreground-service "
+            + "-n com.gsic.app/com.gsic.app.AgentService >/dev/null 2>&1 || "
             + "am startservice -n com.gsic.app/com.gsic.app.AgentService "
-            + ">/dev/null 2>&1\n"
+            + ">/dev/null 2>&1; }\n"
             + "  fi\n"
             + "  sleep 60\n"
             + "done\n";
 
-    /** v3.42：安装 Magisk root 守护（每版本装一次；无 root/无 Magisk 静默跳过） */
+    /** v3.42 root 守护；2027-01-01 改为每次服务启动都核查重装：
+     * 旧版装一次就靠 prefs 标记永不复查，刷机/清 service.d 后脚本
+     * 没了也无人发现，6 小时重启便无人拉回。无 root 静默跳过。 */
     private void installRootWatchdog() {
         try {
-            android.content.SharedPreferences sp =
-                    getSharedPreferences("agent", MODE_PRIVATE);
-            if (sp.getInt("wd_installed_ver", 0) >= 42) return;
-            sp.edit().putInt("wd_installed_ver", 42).apply();
+            getSharedPreferences("agent", MODE_PRIVATE).edit()
+                    .putInt("wd_installed_ver", 43).apply();
             new Thread(() -> {
                 try {
                     if (Root.findSu() == null) return;
@@ -268,13 +293,20 @@ public class AgentService extends Service {
                             new java.io.FileOutputStream(tmp);
                     fos.write(WATCHDOG_SH.getBytes("UTF-8"));
                     fos.close();
+                    // 先写 .new 再 mv 原子替换，避免覆盖正在运行的脚本
+                    // 文件让旧 shell 读到半截内容；杀旧守护后拉新守护，
+                    // 保证跑的永远是当前版本（方括号写法防 pkill 误杀
+                    // 含同名字符串的自身命令）。
                     String cmd = "mkdir -p /data/adb/service.d"
                             + " && cp " + tmp.getAbsolutePath()
+                            + " /data/adb/service.d/gsic_watchdog.sh.new"
+                            + " && chmod 755 /data/adb/service.d/gsic_watchdog.sh.new"
+                            + " && mv /data/adb/service.d/gsic_watchdog.sh.new"
                             + " /data/adb/service.d/gsic_watchdog.sh"
-                            + " && chmod 755 /data/adb/service.d/gsic_watchdog.sh"
                             + "; dumpsys deviceidle whitelist +com.gsic.app"
-                            + "; pgrep -f gsic_watchdog >/dev/null"
-                            + " || (setsid sh /data/adb/service.d/gsic_watchdog.sh"
+                            + "; pkill -f 'gsic_watchdog[.]sh' 2>/dev/null"
+                            + "; sleep 1"
+                            + "; (setsid sh /data/adb/service.d/gsic_watchdog.sh"
                             + " >/dev/null 2>&1 &)";
                     RootShell.get().exec(cmd, 30);
                 } catch (Exception ignored) {

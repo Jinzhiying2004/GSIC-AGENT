@@ -99,12 +99,27 @@ func TestActivityPulseCountsSeparately(t *testing.T) {
 		t.Fatalf("after successful pulse: last=%v lastErr=%q, want non-zero time and empty error", last, lastErr)
 	}
 
+	// Non-2xx path: the target answered but with an error status; that
+	// is a failed pulse, not a successful one (Issue #7 follow-up,
+	// 2026-12-05 review).
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	activityPulse()
+	attempts, ok, fail, _, lastErr = KeepAwakePulseStats()
+	if attempts != 2 || ok != 1 || fail != 1 {
+		t.Fatalf("after non-2xx pulse: attempts=%d ok=%d fail=%d, want 2/1/1", attempts, ok, fail)
+	}
+	if lastErr == "" {
+		t.Fatal("after non-2xx pulse: lastErr is empty, want the HTTP status")
+	}
+
 	// Failure path: server gone, the GET must fail and be counted.
 	srv.Close()
 	activityPulse()
 	attempts, ok, fail, _, lastErr = KeepAwakePulseStats()
-	if attempts != 2 || ok != 1 || fail != 1 {
-		t.Fatalf("after failed pulse: attempts=%d ok=%d fail=%d, want 2/1/1", attempts, ok, fail)
+	if attempts != 3 || ok != 1 || fail != 2 {
+		t.Fatalf("after failed pulse: attempts=%d ok=%d fail=%d, want 3/1/2", attempts, ok, fail)
 	}
 	if lastErr == "" {
 		t.Fatal("after failed pulse: lastErr is empty, want the network error")

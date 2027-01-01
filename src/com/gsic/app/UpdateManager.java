@@ -352,13 +352,46 @@ public class UpdateManager {
                             .putLong("pending_ts", System.currentTimeMillis())
                             .apply();
                 }
-                Process p = Root.exec("pm install -r "
-                        + apk.getAbsolutePath());
-                int rc = p.waitFor();
-                if (rc == 0) return "silent_ok";
-                // 静默失败：清待确认戳，回退系统安装
+                // v4.45 根治假成功：SELinux 拒绝 system_server 读
+                // fuse（Download）文件，pm 报 Unable to open file 且
+                // 退出码不可靠。先 root 复制到 /data/local/tmp 再装，
+                // 必须看到 Success 输出，并装后比对 versionCode。
+                String staged = "/data/local/tmp/gsic-install-"
+                        + System.currentTimeMillis() + ".apk";
+                StringBuilder out = new StringBuilder();
+                Process p = Root.exec("cp '" + apk.getAbsolutePath()
+                        + "' '" + staged + "' && chmod 644 '" + staged
+                        + "' && pm install -r '" + staged
+                        + "'; echo GSIC_PM_DONE; rm -f '" + staged + "'");
+                try (java.io.BufferedReader br = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(p.getInputStream()))) {
+                    String line;
+                    while ((line = br.readLine()) != null) out.append(line).append("\n");
+                }
+                p.waitFor();
+                String pmOut = out.toString();
+                boolean ok = pmOut.contains("Success");
+                if (ok && targetCode > 0) {
+                    // 装后校验：目标包 versionCode 必须已到位
+                    try {
+                        android.content.pm.PackageInfo archive = ctx
+                                .getPackageManager().getPackageArchiveInfo(
+                                        apk.getAbsolutePath(), 0);
+                        if (archive != null) {
+                            android.content.pm.PackageInfo now = ctx
+                                    .getPackageManager().getPackageInfo(
+                                            archive.packageName, 0);
+                            if (now.versionCode < targetCode) ok = false;
+                        }
+                    } catch (Exception e) { ok = false; }
+                }
+                if (ok) return "silent_ok";
+                // 静默失败：清待确认戳，如实报错，不回退假成功
                 ctx.getSharedPreferences("update", Context.MODE_PRIVATE)
                         .edit().remove("pending_code").apply();
+                String tail = pmOut.trim();
+                if (tail.length() > 200) tail = tail.substring(tail.length() - 200);
+                return "pm_install_failed: " + tail;
             }
         } catch (Exception ignored) {
         }

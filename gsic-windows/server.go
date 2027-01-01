@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -326,14 +327,14 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 	if rs := []rune(device); len(rs) > 64 {
 		device = string(rs[:64])
 	}
-	if strings.TrimSpace(p.Code) == "" || !ValidatePairingCode(strings.TrimSpace(p.Code)) {
-		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"ok": false, "error": "invalid_code",
-		})
-		return
-	}
-	cred, err := s.cfg.IssueDeviceToken(device)
+	cred, err := redeemPairingCode(s.cfg, strings.TrimSpace(p.Code), device)
 	if err != nil {
+		if errors.Is(err, errInvalidPairingCode) {
+			writeJSON(w, http.StatusOK, map[string]interface{}{
+				"ok": false, "error": "invalid_code",
+			})
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, "pairing_failed")
 		return
 	}
@@ -735,7 +736,7 @@ func (s *Server) handleTailscaleAuthKey(w http.ResponseWriter, r *http.Request) 
 	}
 	// Persist first: even an already-running node keeps the key for
 	// the next start.
-	s.cfg.TailscaleAuthKey = key
+	s.cfg.mutate(func() { s.cfg.TailscaleAuthKey = key })
 	if err := s.cfg.Save(); err != nil {
 		writeErr(w, http.StatusInternalServerError, "save config: %v", err)
 		return
